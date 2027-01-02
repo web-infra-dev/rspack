@@ -2,6 +2,7 @@ import type { MessagePort } from 'node:worker_threads';
 import type { CompilationId, CompilerId } from '@rspack/binding';
 import { type Compilation, getCompilationById } from '../../Compilation';
 import { type Compiler, getCompilerById } from '../../Compiler';
+import { IS_NODE_WASI_BINDING } from '../../util/bindingTarget';
 import { WorkerRpcServer } from '../../util/worker/server';
 import { getWorkerPoolId, registerWorkerPool } from '../../worker/pool';
 import {
@@ -9,7 +10,6 @@ import {
   markParallelCompiler,
 } from '../parallel';
 import { pushFormattedDiagnostic, wrapInitialPathInfo } from '../shared';
-import { isWasmBinding } from '../utils';
 import { flushWorkerLogs } from '../workerShared';
 import {
   BRIDGE_CONNECT_KEY,
@@ -167,7 +167,7 @@ function ensureCompilerBridgeHost(): void {
 }
 
 export function registerParallelLoader(compiler: Compiler): void {
-  if (IS_BROWSER || isWasmBinding()) return;
+  if (IS_BROWSER || IS_NODE_WASI_BINDING) return;
   ensureCompilerBridgeHost();
   markParallelCompiler(compiler);
   registerWorkerPool(compiler);

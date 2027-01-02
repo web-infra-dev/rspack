@@ -2,9 +2,9 @@ use std::sync::{Arc, OnceLock};
 
 use rspack_core::{
   Compilation, CompilationOptimizeDependencies, CompilationParams, CompilationProcessAssets,
-  CompilerCompilation, DependencyType, ExportsInfoArtifact, FactoryMeta, ModuleFactoryCreateData,
-  ModuleType, NormalModuleFactoryBeforeResolve, NormalModuleFactoryParser, ParserAndGenerator,
-  ParserOptions, Plugin, SideEffectsOptimizeArtifact, build_module_graph::BuildModuleGraphArtifact,
+  CompilerCompilation, ExportsInfoArtifact, FactoryMeta, ModuleFactoryCreateData, ModuleType,
+  NormalModuleFactoryBeforeResolve, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions,
+  Plugin, SideEffectsOptimizeArtifact, build_module_graph::BuildModuleGraphArtifact,
   module_declared_side_effect_free,
 };
 use rspack_error::{Diagnostic, Result};
@@ -15,10 +15,11 @@ use rspack_plugin_javascript::{
 
 use crate::{
   dependency::{
-    ImportDependencyTemplate, MockMethodDependencyTemplate, MockModuleIdDependencyTemplate,
-    ModulePathNameDependencyTemplate, RstestDynamicImportOriginDependencyTemplate,
-    RstestESMImportSideEffectDependencyTemplate, RstestESMImportSpecifierDependencyTemplate,
-    RstestRequireResolveOriginDependencyTemplate, RstestUrlDependencyTemplate,
+    ImportDependencyTemplate, MockMethodDependencyTemplate, MockModuleIdDependency,
+    MockModuleIdDependencyTemplate, ModulePathNameDependencyTemplate,
+    RstestDynamicImportOriginDependencyTemplate, RstestESMImportSideEffectDependencyTemplate,
+    RstestESMImportSpecifierDependencyTemplate, RstestRequireResolveOriginDependencyTemplate,
+    RstestUrlDependencyTemplate,
   },
   mock_hoist::hoist_chunk_assets,
   mock_resolver::{is_synthetic_mock_dep, resolve_mock_request},
@@ -179,7 +180,8 @@ async fn optimize_dependencies(
 ) -> Result<Option<bool>> {
   let module_graph = build_module_graph_artifact.get_module_graph();
   for (dep_id, dep) in module_graph.dependencies() {
-    if dep.dependency_type() == &DependencyType::RstestMockModuleId
+    if let Some(mock_dep) = dep.downcast_ref::<MockModuleIdDependency>()
+      && mock_dep.is_mock_target()
       && let Some(module_id) = module_graph.module_identifier_by_dependency_id(&dep_id)
       && let Some(module) = module_graph.module_by_identifier(module_id)
       && module_declared_side_effect_free(module.as_ref()) == Some(true)

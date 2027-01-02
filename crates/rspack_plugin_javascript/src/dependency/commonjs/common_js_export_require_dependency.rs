@@ -8,9 +8,9 @@ use rspack_core::{
   DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ExportNameOrSpec,
   ExportProvided, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ExportsType,
   ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Nullable,
-  ReferencedExport, RuntimeSpec, TemplateContext, TemplateReplaceSource, UsageState, UsedName,
-  collect_referenced_export_items, create_exports_object_referenced, create_no_exports_referenced,
-  property_access, to_normal_comment,
+  ReferencedExport, RuntimeSpec, RuntimeSpecRef, TemplateContext, TemplateReplaceSource,
+  UsageState, UsedName, collect_referenced_export_items, create_exports_object_referenced,
+  create_no_exports_referenced, property_access, to_normal_comment,
 };
 use rspack_hash::RspackHasher;
 use rspack_util::concat_string;
@@ -235,7 +235,7 @@ impl Dependency for CommonJsExportRequireDependency {
       Some(ExportsSpec {
         exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
           name: name.to_owned(),
-          from: Some(from.to_owned()),
+          from: Some(from.dependency_id),
           can_mangle: Some(!OBJECT_PROTOTYPE_METHODS.contains(&name.as_str())),
           export: Some(if ids.is_empty() {
             Nullable::Null
@@ -244,7 +244,7 @@ impl Dependency for CommonJsExportRequireDependency {
           }),
           ..Default::default()
         })]),
-        dependencies: Some(vec![*from.module_identifier()]),
+        dependencies: smallvec::smallvec![*from.module_identifier()],
         ..Default::default()
       })
     } else if self.names.is_empty() {
@@ -265,7 +265,7 @@ impl Dependency for CommonJsExportRequireDependency {
                 export.extend(vec![name.to_owned()]);
                 ExportNameOrSpec::ExportSpec(ExportSpec {
                   name: name.to_owned(),
-                  from: Some(from.to_owned()),
+                  from: Some(from.dependency_id),
                   export: Some(Nullable::Value(export)),
                   // `module.exports = require("./m")` can't be mangled
                   can_mangle: Some(!self.is_all_exported_by_module_exports()),
@@ -274,20 +274,16 @@ impl Dependency for CommonJsExportRequireDependency {
               })
               .collect_vec(),
           ),
-          dependencies: Some(vec![*from.module_identifier()]),
+          dependencies: smallvec::smallvec![*from.module_identifier()],
           ..Default::default()
         })
       } else {
         Some(ExportsSpec {
           exports: ExportsOfExportsSpec::UnknownExports,
-          from: if ids.is_empty() {
-            Some(from.to_owned())
-          } else {
-            None
-          },
+          from: ids.is_empty().then_some(from.dependency_id),
           // `module.exports = require("./m")` can't be mangled
           can_mangle: Some(!self.is_all_exported_by_module_exports()),
-          dependencies: Some(vec![*from.module_identifier()]),
+          dependencies: smallvec::smallvec![*from.module_identifier()],
           ..Default::default()
         })
       }
@@ -301,7 +297,7 @@ impl Dependency for CommonJsExportRequireDependency {
           can_mangle: Some(!OBJECT_PROTOTYPE_METHODS.contains(&name.as_str())),
           ..Default::default()
         })]),
-        dependencies: None,
+        dependencies: Default::default(),
         ..Default::default()
       })
     }
@@ -312,7 +308,7 @@ impl Dependency for CommonJsExportRequireDependency {
     mg: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
-    runtime: Option<&RuntimeSpec>,
+    runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     let ids = self.get_ids(mg);
     let get_full_result = || {
@@ -336,6 +332,7 @@ impl Dependency for CommonJsExportRequireDependency {
     if self.base.is_this() && is_worker_entry_module(mg, *parent_module, runtime) {
       return get_full_result();
     }
+    let runtime = runtime.map(|r| r.spec);
     let mut exports_info = exports_info_artifact.get_exports_info_data(parent_module);
 
     for name in &self.names {

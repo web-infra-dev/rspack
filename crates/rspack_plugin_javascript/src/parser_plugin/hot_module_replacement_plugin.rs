@@ -106,7 +106,12 @@ impl JavascriptParser<'_> {
       callee_span.into(),
     )));
     let dependencies = extract_deps(self, call_expr, create_dependency);
-    self.add_dependencies(dependencies);
+    if !dependencies.is_empty() {
+      self.add_dependencies(dependencies);
+      self.walk_arguments(ast.nodes(call_expr.arguments(ast)).skip(1));
+    } else {
+      self.walk_arguments(ast.nodes(call_expr.arguments(ast)));
+    }
     Some(true)
   }
 }

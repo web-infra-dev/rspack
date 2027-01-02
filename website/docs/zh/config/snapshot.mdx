@@ -1,0 +1,133 @@
+---
+description: '配置 Rspack 如何通过路径规则、时间戳和内容哈希检测依赖变化。'
+---
+
+import { ApiMeta } from '@components/ApiMeta';
+
+# Snapshot
+
+<ApiMeta addedVersion="2.4.0" />
+
+- **类型：** `SnapshotOptions`
+
+顶层选项 `snapshot` 决定 Rspack 如何检测文件和目录的变化。[路径规则](#path-rules)指定哪些文件可以跳过检查，哪些包只需比较包名和版本号。对于其余文件和目录，Rspack 按[快照策略](#snapshot-strategies)检查时间戳或内容哈希。
+
+快照的一个常见用途是校验[持久化缓存](/config/cache#持久化缓存)。复用缓存结果前，Rspack 会检查依赖自上次快照以来是否发生了变化。
+
+如果你直接修改了 `node_modules/my-linked-package` 中的文件，可以将该目录加入 `unmanagedPaths`。即使包的版本号不变，Rspack 也能检测到这些修改。
+
+```js filename="rspack.config.mjs"
+export default {
+  cache: {
+    type: 'persistent',
+  },
+  snapshot: {
+    unmanagedPaths: [/[\\/]node_modules[\\/]my-linked-package[\\/]/],
+  },
+};
+```
+
+## 路径规则 \{#path-rules}
+
+### snapshot.immutablePaths
+
+- **类型：** `(RegExp | string)[]`
+- **默认值：** `[]`
+
+校验快照时，Rspack 会跳过匹配这些路径的文件。请仅指定写入后不会再变化的文件。
+
+如果 Yarn 在包内容变化时使用新的缓存文件名，就可以将本地缓存目录 `.yarn/cache` 加入 `immutablePaths`。
+
+```js filename="rspack.config.mjs"
+import { join } from 'node:path';
+
+export default {
+  snapshot: {
+    immutablePaths: [join(import.meta.dirname, '.yarn/cache/')],
+  },
+};
+```
+
+### snapshot.managedPaths
+
+- **类型：** `(RegExp | string)[]`
+- **默认值：** `[/[\\/]node_modules[\\/][^.]/]`
+
+对于仅通过包管理器更新的依赖，可以将其路径加入 `managedPaths`。
+
+例如，Rspack 会读取 `node_modules/lodash/package.json`。如果包名和版本号都与快照中的记录一致，Rspack 就认为 `lodash` 没有变化，无需逐个检查文件。
+
+默认规则用 `[^.]` 排除 `node_modules` 下以 `.` 开头的目录，例如 `.bin` 和 `.cache`。下面的规则只排除 `.cache` 下的文件，仍会匹配 `.bin` 下的文件。
+
+```js filename="rspack.config.mjs"
+export default {
+  snapshot: {
+    managedPaths: [/[\\/]node_modules[\\/](?!\.cache[\\/])/],
+  },
+};
+```
+
+### snapshot.unmanagedPaths
+
+- **类型：** `(RegExp | string)[]`
+- **默认值：** `[]`
+
+使用 `unmanagedPaths` 从 [`snapshot.managedPaths`](#snapshotmanagedpaths) 中排除指定路径。Rspack 会根据快照策略检查这些文件的时间戳、内容哈希或两者。
+
+用包管理器的 `patch` 功能修改 `lodash` 时，包的版本号可能不变。要让 Rspack 检测到这些修改，请将 `node_modules/lodash` 加入 `unmanagedPaths`。
+
+```js filename="rspack.config.mjs"
+export default {
+  snapshot: {
+    unmanagedPaths: [/[\\/]node_modules[\\/]lodash[\\/]/],
+  },
+};
+```
+
+## 快照策略 \{#snapshot-strategies}
+
+Rspack 为每类依赖提供默认快照策略，通常无需修改。
+
+要自定义策略，可以传入 `SnapshotStrategyOptions` 对象。它包含两个可选的布尔字段 `timestamp` 和 `hash`。未指定的字段默认为 `false`。
+
+| 策略                              | 校验方式                                               |
+| --------------------------------- | ------------------------------------------------------ |
+| `{ timestamp: true }`             | 只比较时间戳。                                         |
+| `{ timestamp: true, hash: true }` | 先比较时间戳。时间戳不一致或不可靠时，再比较内容哈希。 |
+| `{ hash: true }`                  | 只比较内容哈希。                                       |
+
+如果传入空对象 `{}` 或将两个字段都设为 `false`，Rspack 仍会检查时间戳。
+
+本地开发和 CI 共用一套配置时，可以同时启用 `timestamp` 和 `hash`。CI 重新检出代码后，文件的时间戳可能改变。只要内容哈希一致，Rspack 就认为文件未变。计算哈希会增加首次构建的开销。
+
+### snapshot.module
+
+- **默认值：** `production` 模式为 `{ timestamp: true, hash: true }`，`development` 和 `none` 模式为 `{ timestamp: true }`
+
+Rspack 按此策略检测模块源文件的变化，判断是否需要重新构建模块。
+
+例如，`src/index.js` 中有一条导入语句 `import { add } from './math.js'`。修改 `add` 函数后，Rspack 会重新构建 `src/math.js`。
+
+### snapshot.contextModule
+
+- **默认值：** `{ timestamp: true }`
+
+校验目录快照时，Rspack 会比较已有文件的时间戳或内容哈希。新增或删除文件也会使目录快照失效。
+
+对于 [``import(`./locales/${lang}.json`)``](/api/runtime-api/module-methods#dynamic-import)，Rspack 会为 `./locales` 创建目录快照。默认情况下，Rspack 通过 `en.json` 的时间戳检测译文的修改。新增 `fr.json` 后，Rspack 会在下次构建时将它加入可导入的文件列表。
+
+### snapshot.resolve
+
+- **默认值：** `production` 模式为 `{ timestamp: true, hash: true }`，`development` 和 `none` 模式为 `{ timestamp: true }`
+
+Rspack 按此策略检查 `package.json` 等文件的变化，判断是否需要重新解析导入路径。
+
+例如，Rspack 根据 `./lib/package.json` 中的 `main` 字段确定 `import './lib'` 加载哪个文件。把 `main` 从 `a.js` 改为 `b.js` 后，同一条导入语句就会加载 `./lib/b.js`。
+
+### snapshot.buildDependencies
+
+- **默认值：** `{ timestamp: true, hash: true }`
+
+[`cache.buildDependencies`](/config/cache#builddependencies) 指定要跟踪的文件和目录，`snapshot.buildDependencies` 决定 Rspack 如何检测它们的变化。
+
+启用持久化缓存后，Rspack CLI 会自动跟踪 `rspack.config.mjs` 及其依赖。如果 `rspack.config.mjs` 从 `./plugins.mjs` 导入插件配置，只修改 `plugins.mjs` 也会使持久化缓存失效。

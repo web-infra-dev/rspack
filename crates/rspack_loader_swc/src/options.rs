@@ -1,3 +1,4 @@
+use once_cell::sync::OnceCell;
 use rspack_paths::Utf8Path;
 use rspack_swc_plugin_import::{ImportOptions, RawImportOptions};
 use serde::{Deserialize, Deserializer};
@@ -260,23 +261,15 @@ fn resolve_parser_syntax_for_kind(
 
 #[derive(Debug, Default)]
 struct ResourceSpecificJscCache {
-  js_like: std::sync::OnceLock<JscConfig>,
-  ts: std::sync::OnceLock<JscConfig>,
-  tsx: std::sync::OnceLock<JscConfig>,
-  mts_cts: std::sync::OnceLock<JscConfig>,
-  unknown: std::sync::OnceLock<JscConfig>,
+  js_like: OnceCell<JscConfig>,
+  ts: OnceCell<JscConfig>,
+  tsx: OnceCell<JscConfig>,
+  mts_cts: OnceCell<JscConfig>,
+  unknown: OnceCell<JscConfig>,
 }
 
 impl ResourceSpecificJscCache {
-  fn get(&self, kind: KnownSyntaxKind) -> Option<&JscConfig> {
-    self.cell(kind).get()
-  }
-
-  fn set(&self, kind: KnownSyntaxKind, jsc: JscConfig) {
-    let _ = self.cell(kind).set(jsc);
-  }
-
-  fn cell(&self, kind: KnownSyntaxKind) -> &std::sync::OnceLock<JscConfig> {
+  fn cell(&self, kind: KnownSyntaxKind) -> &OnceCell<JscConfig> {
     match kind {
       KnownSyntaxKind::JsLike => &self.js_like,
       KnownSyntaxKind::Ts => &self.ts,
@@ -301,20 +294,17 @@ impl ResourceSpecificJscResolver {
     }
   }
 
-  fn parse_for_resource(&self, resource_path: &Utf8Path) -> Result<JscConfig, serde_json::Error> {
+  fn parse_for_resource(&self, resource_path: &Utf8Path) -> Result<&JscConfig, serde_json::Error> {
     // Known extensions keep exact inference. Unknown resources fall back to a
     // TSX-capable parser so virtual modules and scheme-based resources can
     // still be compiled under `detectSyntax: "auto"`.
     let kind =
       KnownSyntaxKind::from_resource_path(resource_path).unwrap_or(KnownSyntaxKind::Unknown);
 
-    if let Some(jsc) = self.cache.get(kind) {
-      return Ok(jsc.clone());
-    }
-
-    let jsc = self.raw_jsc.parse_for_syntax_kind(Some(kind))?;
-    self.cache.set(kind, jsc.clone());
-    Ok(jsc)
+    self
+      .cache
+      .cell(kind)
+      .get_or_try_init(|| self.raw_jsc.parse_for_syntax_kind(Some(kind)))
   }
 }
 
@@ -395,7 +385,7 @@ impl SwcCompilerOptionsWithAdditional {
   pub(crate) fn parse_resource_specific_jsc(
     &self,
     resource_path: &Utf8Path,
-  ) -> Result<Option<JscConfig>, serde_json::Error> {
+  ) -> Result<Option<&JscConfig>, serde_json::Error> {
     self
       .resource_specific_jsc
       .as_ref()
@@ -510,6 +500,7 @@ mod tests {
       .parse_resource_specific_jsc(Utf8Path::new(resource_path))
       .expect("should resolve resource-specific jsc")
       .expect("should require resource-specific jsc resolution")
+      .clone()
   }
 
   #[test]

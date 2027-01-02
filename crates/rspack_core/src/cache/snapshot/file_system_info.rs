@@ -1,9 +1,14 @@
 #[cfg(test)]
 mod tests;
 
-use std::{collections::VecDeque, fmt, sync::Arc};
+use std::{
+  collections::VecDeque,
+  fmt,
+  sync::{Arc, LazyLock},
+};
 
 use futures::future::BoxFuture;
+use memchr::memmem::Finder;
 use rspack_error::Result;
 use rspack_fs::{Error as FsError, FileMetadata, ReadableFileSystem};
 use rspack_hash::{HashDigest, HashFunction, RspackHashDigest, RspackHasher};
@@ -18,7 +23,7 @@ use super::{
   TimestampAndHash,
 };
 use crate::{
-  CompilationLogger, Context, InfrastructureLogger, LogType, Logger, SnapshotOptions,
+  CompilationLogger, Context, InfrastructureLogger, LogType, Logger, PathMatcher, SnapshotOptions,
   SnapshotStrategyOptions,
   cache::{BuildDependencyHelper, PackageHelper, is_node_package_path},
 };
@@ -121,6 +126,7 @@ struct FileSystemInfoInner {
   fs: Arc<dyn ReadableFileSystem>,
   logger: FileSystemInfoLogger,
   snapshot_options: SnapshotOptions,
+  use_default_managed_paths: bool,
   package_helper: PackageHelper,
   path_classification_cache: InternedPathDashMap<PathClassification>,
   hash_function: HashFunction,
@@ -130,6 +136,26 @@ struct FileSystemInfoInner {
   context_timestamps: InternedPathDashMap<Option<ContextFileSystemInfoEntry>>,
   context_hashes: InternedPathDashMap<Option<RspackHashDigest>>,
   context_timestamp_hashes: InternedPathDashMap<Option<ContextTimestampAndHash>>,
+}
+
+impl FileSystemInfoInner {
+  fn is_managed_path(&self, path: &str) -> bool {
+    if !self.use_default_managed_paths {
+      return self.snapshot_options.is_managed_path(path);
+    }
+
+    // Only a boolean match is needed. After a separator, any byte except '.'
+    // starts a non-dot character. Keep searching past hidden entries such as .pnpm.
+    const NAME: &[u8] = b"node_modules";
+    static FINDER: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(NAME));
+    let bytes = path.as_bytes();
+    FINDER.find_iter(bytes).any(|start| {
+      let end = start + NAME.len();
+      start > 0
+        && matches!(bytes[start - 1], b'/' | b'\\')
+        && matches!(&bytes[end..], [b'/' | b'\\', next, ..] if *next != b'.')
+    })
+  }
 }
 
 impl fmt::Debug for FileSystemInfo {
@@ -148,8 +174,13 @@ impl FileSystemInfo {
     context: Context,
     hash_function: HashFunction,
   ) -> Self {
+    let use_default_managed_paths = matches!(
+      options.managed_paths.as_slice(),
+      [PathMatcher::Regexp(re)] if re.flags().is_empty() && re.source() == r"[\\/]node_modules[\\/][^.]"
+    );
     Self {
       inner: Arc::new(FileSystemInfoInner {
+        use_default_managed_paths,
         package_helper: PackageHelper::new(fs.clone(), context),
         fs,
         logger: logger.into(),
@@ -355,7 +386,7 @@ impl FileSystemInfo {
       PathClassification::Unmanaged
     } else if options.is_immutable_path(path_str) {
       PathClassification::Immutable
-    } else if options.is_managed_path(path_str) {
+    } else if self.inner.is_managed_path(path_str) {
       PathClassification::Managed
     } else {
       PathClassification::Unmanaged
@@ -467,57 +498,51 @@ impl FileSystemInfo {
     if paths.is_empty() {
       return Ok(());
     }
-    match mode {
-      SnapshotMode::Timestamp => {
-        let map = snapshot.context_timestamps.get_or_insert_default();
-        paths
-          .into_iter()
-          .map(|path| {
-            let this = self.clone();
-            async move {
-              let value = this.context_timestamp(&path).await?;
-              Ok::<_, rspack_error::Error>((path, value))
-            }
-          })
-          .try_fut_consume(|(path, value)| {
-            map.insert(path, value);
-          })
-          .await?;
-      }
-      SnapshotMode::Hash => {
-        let map = snapshot.context_hashes.get_or_insert_default();
-        paths
-          .into_iter()
-          .map(|path| {
-            let this = self.clone();
-            async move {
-              let value = this.context_hash(&path).await?;
-              Ok::<_, rspack_error::Error>((path, value))
-            }
-          })
-          .try_fut_consume(|(path, value)| {
-            map.insert(path, value);
-          })
-          .await?;
-      }
-      SnapshotMode::TimestampAndHash => {
-        let map = snapshot.context_timestamp_hashes.get_or_insert_default();
-        paths
-          .into_iter()
-          .map(|path| {
-            let this = self.clone();
-            async move {
-              let value = this.context_timestamp_and_hash(&path).await?;
-              Ok::<_, rspack_error::Error>((path, value))
-            }
-          })
-          .try_fut_consume(|(path, value)| {
-            map.insert(path, value);
-          })
-          .await?;
-      }
+    enum DirectorySnapshot {
+      Timestamp(Option<ContextFileSystemInfoEntry>),
+      Hash(Option<RspackHashDigest>),
+      TimestampAndHash(Option<ContextTimestampAndHash>),
     }
-    Ok(())
+
+    // Use one task type for all strategies, as in process_captured_files.
+    paths
+      .into_iter()
+      .map(|path| {
+        let this = self.clone();
+        async move {
+          let value = match mode {
+            SnapshotMode::Timestamp => {
+              DirectorySnapshot::Timestamp(this.context_timestamp(&path).await?)
+            }
+            SnapshotMode::Hash => DirectorySnapshot::Hash(this.context_hash(&path).await?),
+            SnapshotMode::TimestampAndHash => {
+              DirectorySnapshot::TimestampAndHash(this.context_timestamp_and_hash(&path).await?)
+            }
+          };
+          Ok::<_, rspack_error::Error>((path, value))
+        }
+      })
+      .try_fut_consume(|(path, value)| match value {
+        DirectorySnapshot::Timestamp(value) => {
+          snapshot
+            .context_timestamps
+            .get_or_insert_default()
+            .insert(path, value);
+        }
+        DirectorySnapshot::Hash(value) => {
+          snapshot
+            .context_hashes
+            .get_or_insert_default()
+            .insert(path, value);
+        }
+        DirectorySnapshot::TimestampAndHash(value) => {
+          snapshot
+            .context_timestamp_hashes
+            .get_or_insert_default()
+            .insert(path, value);
+        }
+      })
+      .await
   }
 
   /// Corresponds to `processCapturedMissing` inside webpack's `FileSystemInfo.createSnapshot`.

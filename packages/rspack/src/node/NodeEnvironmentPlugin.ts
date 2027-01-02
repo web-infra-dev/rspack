@@ -17,6 +17,7 @@ import type { InfrastructureLogging } from '../config';
 import { ThreadsafeOutputNodeFS } from '../FileSystem';
 import { createConsoleLogger } from '../logging/createConsoleLogger';
 import NativeWatchFileSystem from '../NativeWatchFileSystem';
+import { IS_WASI_BINDING } from '../util/bindingTarget';
 import type { InputFileSystem, OutputFileSystem } from '../util/fs';
 import NodeWatchFileSystem from './NodeWatchFileSystem';
 import nodeConsole from './nodeConsole';
@@ -30,11 +31,7 @@ export function getOutputFileSystemForBinding(
   if (outputFileSystem !== undefined) {
     return ThreadsafeOutputNodeFS.__to_binding(outputFileSystem);
   }
-  // The generated WASI loaders mark the active binding, including automatic fallback.
-  const isWasi =
-    '__napiBindingTarget' in binding &&
-    binding.__napiBindingTarget === 'wasm32-wasi';
-  if (isWasi || process.permission) {
+  if (IS_WASI_BINDING || process.permission) {
     return ThreadsafeOutputNodeFS.__to_binding(fs);
   }
   return binding.OutputFileSystemKind.Native;

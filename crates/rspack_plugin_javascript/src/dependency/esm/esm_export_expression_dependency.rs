@@ -107,7 +107,7 @@ impl Dependency for ESMExportExpressionDependency {
       can_mangle: None,
       terminal_binding: Some(true),
       from: None,
-      dependencies: None,
+      dependencies: Default::default(),
       hide_export: None,
       exclude_exports: None,
     })

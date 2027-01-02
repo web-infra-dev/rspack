@@ -29,7 +29,7 @@ use crate::{
   dependency_types::{
     Dependency, DependencyContext, LocalIdentKind, Mode, Range, Warning, WarningKind,
   },
-  lexer::{Token, TokenKind, TokenStream},
+  lexer::{DeclarationPreparation, Token, TokenKind, TokenStream},
   parser::{BlockItemKind, BlockItemProgress, RecoveryBoundary, resolve_block_item},
 };
 
@@ -37,8 +37,9 @@ use crate::{
 pub struct LexDependencies<'s, W> {
   dependency_context: DependencyContext<'s>,
   mode_data: Option<ModeData<'s>>,
-  scope: Scope<'s>,
+  scope: Scope,
   block_nesting_level: u32,
+  structural_block_depth: u32,
   allow_import_at_rule: bool,
   balanced: BalancedStack,
   is_next_rule_prelude: bool,
@@ -69,6 +70,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       },
       scope: Scope::TopLevel,
       block_nesting_level: 0,
+      structural_block_depth: 0,
       allow_import_at_rule: true,
       balanced: Default::default(),
       is_next_rule_prelude: true,
@@ -137,10 +139,11 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     selector_fast_forward_enabled: bool,
   ) {
     loop {
+      let (item, progress) = stream.next_with_progress(keep_comments);
+      let token = item.token;
       if self.scan_context == ScanContext::BlockItem && stream.block_item.is_none() {
-        let first = stream.peek(keep_comments).token;
-        if first.kind == TokenKind::Ident {
-          let name = stream.slice_trusted(first.range.start, first.range.end);
+        if token.kind == TokenKind::Ident {
+          let name = stream.slice_trusted(token.range.start, token.range.end);
           let custom = dashed_ident_name_start(name).is_some();
           let property_local = has_mode
             && self
@@ -156,15 +159,44 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
               PropertyKind::Generic
             }
           } else {
-            Self::classify_property(name, first.flags, property_local)
+            Self::classify_property(name, token.flags, property_local)
           };
-          let (prepared, flat_probe_blocked_until) = stream.prepare_declaration(
-            first,
-            custom,
-            property == PropertyKind::Generic && self.icss_symbols.is_empty() && !keep_comments,
-            property_local,
-          );
-          if !prepared {
+          let flat =
+            property == PropertyKind::Generic && self.icss_symbols.is_empty() && !keep_comments;
+          let mut colon = token.range.end;
+          if flat
+            && !custom
+            && self.balanced.is_empty()
+            && stream.byte_at(colon).is_some_and(is_css_space_byte)
+          {
+            // Bound lookahead so a failed probe never walks a run of trivia twice.
+            colon += 1;
+          }
+          let preparation =
+            stream.prepare_declaration_after_ident(colon, custom, flat, property_local);
+          if let DeclarationPreparation::Flat { .. } = preparation {
+            // With no mode or open component, a semicolon in a block finishes
+            // this generic declaration without additional dependency events.
+            self.declaration.reset();
+            self.is_next_rule_prelude = false;
+            if !has_mode
+              && self.scope == Scope::InBlock
+              && self.balanced.is_empty()
+              && self.selector_square_depth == 0
+              && stream.consume_flat_declaration_semicolon()
+            {
+              // We are already in BlockItem. Neither value scan state nor a
+              // candidate was created for this declaration.
+              continue;
+            }
+            // Other boundaries still go through normal recovery.
+            self.set_scan_context(stream, ScanContext::GenericValue);
+            continue;
+          }
+          if let DeclarationPreparation::Candidate {
+            flat_probe_blocked_until,
+          } = preparation
+          {
             self.block_item_checkpoint = Some(BlockItemCheckpoint {
               dependencies: self.dependency_context.checkpoint(),
               balanced: self.balanced.len(),
@@ -178,18 +210,24 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
               }),
             });
             self.handle_warning.deferred = true;
-            stream.begin_block_item(custom, has_mode, flat_probe_blocked_until);
+            stream.begin_block_item(item, custom, has_mode, flat_probe_blocked_until);
           }
           self.declaration.kind = property;
           self.declaration.phase = if property == PropertyKind::CustomProperty {
-            DeclarationPhase::PendingCustomProperty(first.range)
+            DeclarationPhase::PendingCustomProperty(token.range)
           } else {
             DeclarationPhase::None
           };
           self.is_next_rule_prelude = false;
           self.set_scan_context(stream, ScanContext::DeclarationName);
+          // Only composes needs the identifier handler. Other property
+          // names have no further semantic effects.
+          if property != PropertyKind::Composes {
+            self.declaration.important_pending = false;
+            continue;
+          }
         } else if !matches!(
-          first.kind,
+          token.kind,
           TokenKind::Comment
             | TokenKind::BadComment
             | TokenKind::AtKeyword
@@ -206,8 +244,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           self.set_scan_context(stream, ScanContext::Selector);
         }
       }
-      let (item, progress) = stream.next_with_progress(keep_comments);
-      let token = item.token;
       if self.apply_block_item_progress(stream, keep_comments, progress) {
         continue;
       }
@@ -230,7 +266,18 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
 
       if self.scan_context == ScanContext::TopLevel
         && self.is_next_rule_prelude
-        && token.kind != TokenKind::AtKeyword
+        && !matches!(
+          token.kind,
+          TokenKind::WhiteSpace
+            | TokenKind::Comment
+            | TokenKind::BadComment
+            | TokenKind::AtKeyword
+            | TokenKind::Semicolon
+            | TokenKind::RightCurlyBracket
+            | TokenKind::Eof
+            | TokenKind::Cdo
+            | TokenKind::Cdc
+        )
       {
         self.set_scan_context(stream, ScanContext::Selector);
       }
@@ -334,7 +381,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
             stream.next(keep_comments);
           }
         }
-        TokenKind::Delim if scans_selectors => {
+        TokenKind::Delim | TokenKind::Cdo | TokenKind::Cdc if scans_selectors => {
           if self.block_nesting_level == 0
             && let Some(mode_data) = &mut self.mode_data
           {
@@ -421,9 +468,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         ScanContext::Selector | ScanContext::ScopePrelude if selector_fast_forward_enabled => {
           self.fast_forward_selector(stream, keep_comments, has_mode);
         }
-        ScanContext::AtRule(_)
-          if !matches!(self.scope, Scope::InAtImport(_) | Scope::AtImportInvalid) =>
-        {
+        ScanContext::AtRule(_) => {
           self.fast_forward_at_rule(stream, keep_comments);
         }
         ScanContext::SpecialValue(property) => {
@@ -710,8 +755,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   }
 
   /// Synchronize statement and block state in one place. Inner component
-  /// delimiters cannot end a declaration; @import retains its legacy recovery
-  /// at a semicolon even inside malformed url()/supports() functions.
+  /// delimiters cannot end a declaration or close an enclosing block.
   fn handle_recovery_boundary(
     &mut self,
     stream: &mut TokenStream<'_, 's>,
@@ -724,12 +768,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         .iter()
         .any(|item| !item.kind.is_mode_class())
       || stream.value_is_nested();
-    let import_semicolon = token.kind == TokenKind::Semicolon
-      && matches!(
-        self.scope,
-        Scope::InAtImport(_) | Scope::AtImportInvalid | Scope::AtNamespaceInvalid
-      );
-    match RecoveryBoundary::at(token.kind, nested && !import_semicolon) {
+    match RecoveryBoundary::at(token.kind, nested) {
       Some(RecoveryBoundary::Eof) => {
         if self.scan_context.scans_selectors()
           && let Some(unclosed) = self.balanced.last_component()
@@ -745,19 +784,13 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       }
       Some(RecoveryBoundary::Semicolon) => {
         stream.reset_value_scan_states();
-        self.handle_semicolon(stream.lexer_mut(), token.range.start, token.range.end)?;
-        if import_semicolon {
-          // A recovered import must not leave an unfinished function/mode
-          // stack attached to the next top-level rule.
-          while self.balanced.pop(self.mode_data.as_mut()).is_some() {}
-        }
+        self.handle_semicolon(stream.lexer_mut(), token.range.end)?;
         match self.scope {
           Scope::TopLevel => {
             self.set_scan_context(stream, ScanContext::TopLevel);
             self.is_next_rule_prelude = true;
           }
           Scope::InBlock => self.set_scan_context(stream, ScanContext::BlockItem),
-          _ => {}
         }
         Some(())
       }

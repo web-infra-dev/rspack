@@ -2,6 +2,7 @@
 
 use std::{collections::VecDeque, fmt, hash::BuildHasherDefault};
 
+use hashbrown::HashTable;
 use hashlink::LinkedHashMap;
 use indexmap::IndexMap;
 use itertools::Itertools;
@@ -14,9 +15,9 @@ use ustr::Ustr;
 
 use crate::{
   Chunk, ChunkByUkey, ChunkGraph, ChunkGraphModule, ChunkGroupByUkey, ChunkGroupUkey, ChunkUkey,
-  Compilation, ExportsInfoArtifact, Module, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, ModuleRef, RuntimeGlobals, RuntimeModule, SideEffectsStateArtifact, SourceType,
-  find_graph_roots, merge_runtime,
+  Compilation, ConnectionState, ExportsInfoArtifact, Module, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleGraphModule, ModuleIdentifier, ModuleRef, RuntimeGlobals, RuntimeModule,
+  SideEffectsStateArtifact, SourceType, find_graph_roots,
 };
 
 #[derive(Debug, Default)]
@@ -99,6 +100,12 @@ impl ChunkGraphChunk {
     &self.modules
   }
 
+  /// Transfer a first traversal's forward edges. The caller builds the reverse
+  /// edges in the same batch, partitioned by module for highly shared chunks.
+  pub(crate) fn set_initial_modules(&mut self, modules: IdentifierSet) {
+    self.modules = modules;
+  }
+
   pub(crate) fn runtime_modules(&self) -> &[ModuleIdentifier] {
     &self.runtime_modules
   }
@@ -120,6 +127,50 @@ fn get_modules_size<'a>(
     }
   }
   size
+}
+
+struct ChunkRootDependencies<'a> {
+  module_graph: &'a ModuleGraph,
+  module_graph_cache: &'a ModuleGraphCacheArtifact,
+  side_effects_state_artifact: &'a SideEffectsStateArtifact,
+  exports_info_artifact: &'a ExportsInfoArtifact,
+}
+
+impl ChunkRootDependencies<'_> {
+  // Keep each visitor specialized so the single-origin callbacks don't
+  // introduce an indirect call per edge in the general graph search.
+  fn visit(
+    &self,
+    mgm: &ModuleGraphModule,
+    add_dependency: &mut (impl FnMut(ModuleIdentifier) + ?Sized),
+  ) {
+    // A plain loop keeps this hot path independent of whether the
+    // `get_outgoing_connections` iterator adapters get inlined.
+    for connection_id in mgm.outgoing_connections() {
+      let Some(connection) = self.module_graph.connection_by_id(connection_id) else {
+        continue;
+      };
+      // https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/ChunkGraph.js#L290
+      match connection.active_state(
+        self.module_graph,
+        None,
+        self.module_graph_cache,
+        self.side_effects_state_artifact,
+        self.exports_info_artifact,
+      ) {
+        ConnectionState::Active(false) => {}
+        ConnectionState::TransitiveOnly => {
+          if let Some(target) = self
+            .module_graph
+            .module_graph_module_by_identifier(connection.module_identifier())
+          {
+            self.visit(target, add_dependency);
+          }
+        }
+        _ => add_dependency(*connection.module_identifier()),
+      }
+    }
+  }
 }
 
 impl ChunkGraph {
@@ -715,65 +766,90 @@ impl ChunkGraph {
     side_effects_state_artifact: &SideEffectsStateArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> Vec<ModuleIdentifier> {
-    let cgc = self.expect_chunk_graph_chunk(chunk);
-    let input = cgc.modules.iter().copied().collect::<Vec<_>>();
+    // Splitting a chunk can leave a sparse set. Scan its buckets just once
+    // and reuse the compact buffer for both the fast path and the graph search.
+    let mut modules = self
+      .get_chunk_modules_identifier(chunk)
+      .iter()
+      .copied()
+      .collect::<Vec<_>>();
+    if modules.len() <= 1 {
+      return modules;
+    }
 
-    let mut modules = find_graph_roots(input, |module, add_dependency| {
-      fn add_dependencies(
-        module: ModuleIdentifier,
-        add_dependency: &mut dyn FnMut(ModuleIdentifier),
-        module_graph: &ModuleGraph,
-        module_graph_cache: &ModuleGraphCacheArtifact,
-        side_effects_state_artifact: &SideEffectsStateArtifact,
-        exports_info_artifact: &ExportsInfoArtifact,
-      ) {
-        let Some(mgm) = module_graph.module_graph_module_by_identifier(&module) else {
-          return;
-        };
-        // A plain loop keeps this hot path independent of whether the
-        // `get_outgoing_connections` iterator adapters get inlined.
-        for connection_id in mgm.outgoing_connections() {
-          let Some(connection) = module_graph.connection_by_id(connection_id) else {
-            continue;
+    let dependencies = ChunkRootDependencies {
+      module_graph,
+      module_graph_cache,
+      side_effects_state_artifact,
+      exports_info_artifact,
+    };
+
+    let mut origins = modules.iter().filter_map(|&id| {
+      let mgm = module_graph.module_graph_module_by_identifier(&id)?;
+      (!mgm.outgoing_connections().is_empty()).then_some((id, mgm))
+    });
+    match (origins.next(), origins.next()) {
+      (Some((first, first_mgm)), Some((second, second_mgm))) => {
+        modules = find_graph_roots(modules, |module, visit| {
+          let mgm = if module == first {
+            Some(first_mgm)
+          } else if module == second {
+            Some(second_mgm)
+          } else {
+            module_graph.module_graph_module_by_identifier(&module)
           };
-          // https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/ChunkGraph.js#L290
-          let active_state = connection.active_state(
-            module_graph,
-            None,
-            module_graph_cache,
-            side_effects_state_artifact,
-            exports_info_artifact,
-          );
-          match active_state {
-            crate::ConnectionState::Active(false) => {
-              continue;
-            }
-            crate::ConnectionState::TransitiveOnly => {
-              add_dependencies(
-                *connection.module_identifier(),
-                add_dependency,
-                module_graph,
-                module_graph_cache,
-                side_effects_state_artifact,
-                exports_info_artifact,
-              );
-              continue;
-            }
-            _ => {}
+          if let Some(mgm) = mgm {
+            dependencies.visit(mgm, visit);
           }
-          add_dependency(*connection.module_identifier());
+        });
+      }
+      // Only the origin can reference another member. It remains a root
+      // even when it references itself.
+      (Some((origin, mgm)), None) => {
+        let mut roots = None;
+        let mut scan = true;
+        dependencies.visit(mgm, &mut |target| {
+          if target == origin || modules.len() == 1 {
+            return;
+          }
+
+          // One scan avoids building a table for a single dependency. Keep
+          // scanning only while a small chunk shrinks on every lookup.
+          if scan {
+            if let Some(index) = modules.iter().position(|&id| id == target) {
+              modules.swap_remove(index);
+              scan = modules.len() <= 64;
+            } else {
+              scan = false;
+            }
+            return;
+          }
+
+          let roots = roots.get_or_insert_with(|| {
+            // Size for the remaining members, with room for misses on cross-chunk
+            // edges. The original set may still own a much larger bucket array.
+            let mut roots = HashTable::with_capacity(modules.len() + modules.len() / 2);
+            for &id in &modules {
+              // The chunk's module set already guarantees uniqueness.
+              roots.insert_unique(
+                id.precomputed_hash(),
+                id,
+                ModuleIdentifier::precomputed_hash,
+              );
+            }
+            roots
+          });
+          if let Ok(entry) = roots.find_entry(target.precomputed_hash(), |&id| id == target) {
+            entry.remove();
+          }
+        });
+        if let Some(roots) = roots {
+          modules.clear();
+          modules.extend(roots);
         }
       }
-
-      add_dependencies(
-        module,
-        add_dependency,
-        module_graph,
-        module_graph_cache,
-        side_effects_state_artifact,
-        exports_info_artifact,
-      );
-    });
+      (None, _) => {}
+    }
 
     modules.sort_unstable();
 
@@ -1080,7 +1156,7 @@ impl ChunkGraph {
     }
 
     // Merge runtime
-    chunk_a.set_runtime(merge_runtime(chunk_a.runtime(), chunk_b.runtime()));
+    chunk_a.set_runtime(chunk_a.runtime().union(chunk_b.runtime()));
 
     // Collect first because disconnect_chunk_and_module mutates the chunk's module set.
     for module in self.collect_chunk_modules(b, module_graph) {

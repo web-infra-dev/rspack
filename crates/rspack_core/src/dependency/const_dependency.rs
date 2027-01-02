@@ -66,11 +66,11 @@ impl DependencyTemplate for ConstDependencyTemplate {
       .downcast_ref::<ConstDependency>()
       .expect("ConstDependencyTemplate should be used for ConstDependency");
 
-    source.replace(
-      dep.range.start,
-      dep.range.end,
-      dep.content.to_string(),
-      None,
-    );
+    // Most edits here remove source text, such as an import declaration.
+    if dep.content.is_empty() {
+      source.replace_static(dep.range.start, dep.range.end, "", None);
+    } else {
+      source.replace_str(dep.range.start, dep.range.end, &dep.content);
+    }
   }
 }

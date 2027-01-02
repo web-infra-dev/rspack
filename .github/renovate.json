@@ -41,6 +41,7 @@
         "!miette",
         "!mimalloc",
         "!rkyv",
+        "!qfilter",
         "!rspack_resolver",
         "!inventory"
       ]
@@ -110,6 +111,7 @@
         "miette",
         "mimalloc",
         "rkyv",
+        "qfilter",
         "inventory"
       ],
       "enabled": false

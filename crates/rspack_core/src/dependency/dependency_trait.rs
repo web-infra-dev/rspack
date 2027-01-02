@@ -25,7 +25,7 @@ use super::{
 use crate::{
   AsContextDependency, ConnectionState, Context, ExportsInfoArtifact, ForwardId, ImportAttributes,
   ImportPhase, JavascriptParserUrl, LazyRole, Module, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, ModuleLayer, ReferencedExport, RuntimeSpec, SideEffectsStateArtifact,
+  ModuleIdentifier, ModuleLayer, ReferencedExport, RuntimeSpecRef, SideEffectsStateArtifact,
   create_exports_object_referenced,
 };
 
@@ -152,7 +152,7 @@ pub trait Dependency:
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&RuntimeSpec>,
+    _runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     create_exports_object_referenced()
   }

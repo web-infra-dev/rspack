@@ -103,7 +103,7 @@ impl Dependency for ImportEagerDependency {
     module_graph: &rspack_core::ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&rspack_core::RuntimeSpec>,
+    _runtime: Option<rspack_core::RuntimeSpecRef<'_>>,
   ) -> Vec<rspack_core::ReferencedExport> {
     if self.phase.is_source() {
       return create_exports_object_referenced();

@@ -111,6 +111,7 @@ async fn chunk_ids(
   chunks_with_hashes.sort_unstable_by(|(a, hash_a, _), (b, hash_b, _)| {
     hash_a.cmp(hash_b).then_with(|| {
       compare_chunks_natural(
+        &compilation.runtime_names,
         chunk_graph,
         &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
         &compilation.module_ids_artifact,

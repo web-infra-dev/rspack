@@ -38,6 +38,7 @@ mod source;
 mod source_order;
 mod source_size_cache;
 pub mod task_loop;
+mod tiny_bit_set;
 mod to_path;
 mod topological_sort;
 pub use compile_boolean_matcher::*;
@@ -51,10 +52,24 @@ pub use steal_cell::StealCell;
 #[cfg(feature = "codspeed")]
 pub use self::codspeed::*;
 pub use self::{
-  comment::*, extract_source_map::*, extract_url_and_global::*, fast_actions::*,
-  file_counter::FileCounter, find_graph_roots::*, identifier::*, module_rules::*,
-  property_access::*, property_name::*, remove_bom::*, runtime::*, source::*, source_order::*,
-  source_size_cache::*, to_path::to_path, topological_sort::*,
+  comment::*,
+  extract_source_map::*,
+  extract_url_and_global::*,
+  fast_actions::*,
+  file_counter::FileCounter,
+  find_graph_roots::*,
+  identifier::*,
+  module_rules::*,
+  property_access::*,
+  property_name::*,
+  remove_bom::*,
+  runtime::*,
+  source::*,
+  source_order::*,
+  source_size_cache::*,
+  tiny_bit_set::{TinyBitSet, TinyBitSetIter},
+  to_path::to_path,
+  topological_sort::*,
 };
 
 /// join string component in a more human readable way

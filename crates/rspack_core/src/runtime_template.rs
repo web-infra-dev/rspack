@@ -35,6 +35,7 @@ use crate::{
 };
 
 pub struct RuntimeTemplate {
+  pub link_namespace_imports: bool,
   compiler_options: Arc<CompilerOptions>,
   render_mode: RuntimeTemplateRenderMode,
   dojang: Arc<Dojang>,
@@ -347,6 +348,7 @@ impl RuntimeTemplate {
       compiler_options,
       render_mode,
       dojang: Arc::new(dojang),
+      link_namespace_imports: false,
     }
   }
 
@@ -426,16 +428,15 @@ fn get_runtime_globals_render_map(
 fn hmr_runtime_state_prefix(
   render_mode: RuntimeGlobalsRenderMode,
   runtime_globals: &RuntimeGlobalsRenderMap,
-) -> String {
+) -> &str {
   match render_mode {
     RuntimeGlobalsRenderMode::RspackLexical => RuntimeGlobals::HMR_RUNTIME_STATE_PREFIX
       .property_name()
-      .expect("hmr runtime state prefix should have property name")
-      .to_string(),
-    RuntimeGlobalsRenderMode::RspackExport => "__rspack_hmr_s".to_string(),
-    RuntimeGlobalsRenderMode::Webpack | RuntimeGlobalsRenderMode::RspackContext => runtime_globals
-      .render(&RuntimeGlobals::HMR_RUNTIME_STATE_PREFIX)
-      .to_string(),
+      .expect("hmr runtime state prefix should have property name"),
+    RuntimeGlobalsRenderMode::RspackExport => "__rspack_hmr_s",
+    RuntimeGlobalsRenderMode::Webpack | RuntimeGlobalsRenderMode::RspackContext => {
+      runtime_globals.get(&RuntimeGlobals::HMR_RUNTIME_STATE_PREFIX)
+    }
   }
 }
 
@@ -750,35 +751,6 @@ struct CommentOptions<'a> {
   message: Option<&'a str>,
 }
 
-fn subtract_runtime(a: Option<&RuntimeSpec>, b: Option<&RuntimeSpec>) -> Option<RuntimeSpec> {
-  match (a, b) {
-    (Some(a), None) => Some(a.clone()),
-    (None, None) => None,
-    (None, Some(b)) => Some(b.clone()),
-    (Some(a), Some(b)) => Some(a.subtract(b)),
-  }
-}
-
-pub fn for_each_runtime<F>(runtime: Option<&RuntimeSpec>, mut f: F, deterministic_order: bool)
-where
-  F: FnMut(Option<&ustr::Ustr>),
-{
-  match runtime {
-    None => f(None),
-    Some(runtime) => {
-      if deterministic_order {
-        for r in runtime.iter().sorted() {
-          f(Some(r));
-        }
-      } else {
-        for r in runtime.iter() {
-          f(Some(r));
-        }
-      }
-    }
-  }
-}
-
 pub fn render_make_deferred_namespace_mode_from_exports_type(exports_type: ExportsType) -> String {
   match exports_type {
     ExportsType::Namespace => "8".to_string(),
@@ -1078,7 +1050,7 @@ impl ModuleCodeTemplate {
 
   pub fn runtime_condition_expression(
     &mut self,
-    chunk_graph: &ChunkGraph,
+    compilation: &Compilation,
     runtime_condition: Option<&RuntimeCondition>,
     runtime: Option<&RuntimeSpec>,
   ) -> String {
@@ -1090,42 +1062,22 @@ impl ModuleCodeTemplate {
       RuntimeCondition::Boolean(v) => return v.to_string(),
       RuntimeCondition::Spec(spec) => spec,
     };
-
-    let mut positive_runtime_ids = HashSet::default();
-    for_each_runtime(
-      Some(runtime_condition),
-      |runtime| {
-        if let Some(runtime_id) =
-          runtime.and_then(|runtime| chunk_graph.get_runtime_id(runtime.as_str()))
-        {
-          positive_runtime_ids.insert(runtime_id);
-        }
-      },
-      false,
-    );
-
-    let mut negative_runtime_ids = HashSet::default();
-    for_each_runtime(
-      subtract_runtime(runtime, Some(runtime_condition)).as_ref(),
-      |runtime| {
-        if let Some(runtime_id) =
-          runtime.and_then(|runtime| chunk_graph.get_runtime_id(runtime.as_str()))
-        {
-          negative_runtime_ids.insert(runtime_id);
-        }
-      },
-      false,
-    );
+    let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+    let runtime_ids = |spec: &RuntimeSpec| {
+      spec
+        .iter(&compilation.runtime_names)
+        .filter_map(|name| chunk_graph.get_runtime_id(&name))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect()
+    };
+    let negative_runtime = runtime.map(|spec| spec.difference(runtime_condition));
 
     compile_boolean_matcher_from_lists(
-      positive_runtime_ids.into_iter().collect::<Vec<_>>(),
-      negative_runtime_ids.into_iter().collect::<Vec<_>>(),
+      runtime_ids(runtime_condition),
+      runtime_ids(negative_runtime.as_ref().unwrap_or(runtime_condition)),
     )
-    .render(
-      self
-        .render_runtime_globals(&RuntimeGlobals::RUNTIME_ID)
-        .as_str(),
-    )
+    .render(self.render_runtime_globals_str(&RuntimeGlobals::RUNTIME_ID))
   }
 
   pub fn throw_missing_module_error_block(&self, request: &str) -> String {
@@ -1490,11 +1442,38 @@ impl ModuleCodeTemplate {
     (import_content, matches!(exports_type, ExportsType::Dynamic))
   }
 
+  pub fn namespace_import(
+    &mut self,
+    compilation: &Compilation,
+    data: &mut crate::CodeGenerationData,
+    target: Identifier,
+    value: &str,
+    mode: u8,
+  ) -> String {
+    let create = self.render_runtime_globals_str(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+    let args = if mode == 0 { "" } else { ", 2" };
+    let binding = format!("{value}_namespace_cache");
+    let init = format!("{binding} = {create}({value}{args})");
+    let expression = format!("{binding} || ({init})");
+    if compilation.runtime_template.link_namespace_imports {
+      use crate::CodeGenerationDataNamespaceImports as Imports;
+      if !data.contains::<Imports>() {
+        data.insert(Imports::default());
+      }
+      let bindings = &mut data.get_mut::<Imports>().expect("just inserted").by_binding;
+      let start = (binding.len() + " = ".len()) as u32;
+      let callee = start..start + create.len() as u32;
+      bindings.insert(binding.into(), (target, mode, init, callee));
+    }
+    expression
+  }
+
   #[allow(clippy::too_many_arguments)]
   pub fn export_from_import(
     &mut self,
     compilation: &Compilation,
     init_fragments: &mut Vec<Box<dyn InitFragment>>,
+    data: &mut crate::CodeGenerationData,
     origin_module: &dyn Module,
     runtime: Option<&RuntimeSpec>,
     default_interop: bool,
@@ -1612,15 +1591,11 @@ impl ModuleCodeTemplate {
         } else {
           "Object"
         };
-        return format!(
-          "/*#__PURE__*/ {prefix}({import_var}_namespace_cache || ({import_var}_namespace_cache = {}({import_var}{})))",
-          self.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
-          if matches!(exports_type, ExportsType::DefaultOnly) {
-            ""
-          } else {
-            ", 2"
-          }
-        );
+        let default_only = matches!(exports_type, ExportsType::DefaultOnly);
+        let mode = if default_only { 0 } else { 2 };
+        let target = target_module.identifier();
+        let ns = self.namespace_import(compilation, data, target, import_var, mode);
+        return format!("/*#__PURE__*/ {prefix}({ns})");
       }
     }
 
@@ -2046,7 +2021,7 @@ impl RuntimeCodeTemplate {
   }
 
   pub fn render_runtime_global_definition(&self, runtime_globals: &RuntimeGlobals) -> String {
-    let runtime_global = self.runtime_globals.render(runtime_globals);
+    let runtime_global = self.runtime_globals.get(runtime_globals);
     if self.render_mode.uses_lexical_bindings() {
       format!("var {runtime_global}")
     } else {
@@ -2060,7 +2035,7 @@ impl RuntimeCodeTemplate {
   }
 
   pub fn render_runtime_globals(&self, runtime_globals: &RuntimeGlobals) -> String {
-    self.runtime_globals.render(runtime_globals).to_string()
+    self.runtime_globals.get(runtime_globals).to_string()
   }
 
   pub fn render_hmr_runtime_state_expression(&self, key: &str) -> String {

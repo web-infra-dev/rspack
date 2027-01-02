@@ -3,7 +3,6 @@ use rspack_core::{
   ModuleGraphConnection, ModuleIdentifier, ResolvedExportInfoTarget, RuntimeCondition, RuntimeSpec,
   UsageState, UsedByExports, UsedByExportsCondition, filter_runtime, get_target,
 };
-use rustc_hash::FxHashSet;
 
 use crate::Atom;
 
@@ -35,26 +34,21 @@ pub fn deferred_pure_check_is_impure(
   let target_export_info = target_exports_info.get_export_info_without_mut_module_graph(atom);
   let resolve_filter = |_: &ResolvedExportInfoTarget| true;
 
-  let (ref_module_id, resolved_atom) = if let Some(GetTargetResult::Target(target)) = get_target(
+  let target = get_target(
     &target_export_info,
     module_graph,
     exports_info_artifact,
     &resolve_filter,
-  ) {
-    let atom = if target.module == *ref_module {
-      Some(atom.clone())
-    } else {
-      target
-        .export
-        .as_ref()
-        .and_then(|export| export.first().cloned())
-    };
-    (target.module, atom)
-  } else {
-    (*ref_module, Some(atom.clone()))
+  );
+  let (ref_module_id, resolved_atom) = match &target {
+    Some(GetTargetResult::Target(target)) if target.module != *ref_module => (
+      target.module,
+      target.export.as_ref().and_then(|path| path.first()),
+    ),
+    _ => (*ref_module, Some(atom)),
   };
 
-  if let Some(resolved_atom) = resolved_atom.as_ref()
+  if let Some(resolved_atom) = resolved_atom
     && let Some(side_effects_free) =
       module_has_side_effects_free_export(module_graph, &ref_module_id, resolved_atom)
   {
@@ -159,7 +153,7 @@ pub(crate) fn any_export_used(
   exports_info_artifact: &ExportsInfoArtifact,
   module_identifier: &ModuleIdentifier,
   runtime: Option<&RuntimeSpec>,
-  names: &FxHashSet<Atom>,
+  names: &[Atom],
 ) -> bool {
   let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
   names.iter().any(|name| {

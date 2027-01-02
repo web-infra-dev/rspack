@@ -1,9 +1,6 @@
 use std::{
   borrow::Cow,
-  sync::{
-    LazyLock,
-    atomic::{AtomicBool, Ordering},
-  },
+  sync::atomic::{AtomicBool, Ordering},
 };
 
 use rspack_core::{
@@ -38,10 +35,6 @@ use crate::{
   parser_plugin::esm_import_dependency_parser_plugin::{ESM_SPECIFIER_TAG, ESMSpecifierData},
   visitors::{JavascriptParser, TagInfoData, formal_parameters_are_simple_identifiers},
 };
-
-static PURE_COMMENTS: LazyLock<regex::Regex> = LazyLock::new(|| {
-  regex::Regex::new("(?s)^\\s*(#|@)__PURE__(?:\\s|$)").expect("Should create the regex")
-});
 
 pub struct SideEffectsParserPlugin {
   analyze_side_effects_free: bool,
@@ -97,11 +90,25 @@ fn expr_ctx<'a, 'parser>(
 }
 
 fn has_pure_comment(comments: &RspackComments<'_>, pos: u32) -> bool {
-  comments.leading.get(&pos).is_some_and(|comment_list| {
-    comment_list
-      .iter()
-      .any(|comment| comment.kind == CommentKind::Block && PURE_COMMENTS.is_match(comment.text))
-  })
+  has_pure_comment_before(comments, pos, pos)
+}
+
+fn has_pure_comment_before(comments: &RspackComments<'_>, attached_to: u32, before: u32) -> bool {
+  comments
+    .leading
+    .get(&attached_to)
+    .is_some_and(|comment_list| {
+      comment_list.iter().any(|comment| {
+        comment.span.end <= before
+          && comment.kind == CommentKind::Block
+          && comment
+            .text
+            .trim_start()
+            .strip_prefix(['#', '@'])
+            .and_then(|text| text.strip_prefix("__PURE__"))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+      })
+    })
 }
 
 fn top_level_scope(ast: &Ast<'_>) -> ScopeId {
@@ -670,7 +677,7 @@ fn try_extract_deferred_check<'key>(
   if tag_info.tag != ESM_SPECIFIER_TAG {
     return None;
   }
-  let data = ESMSpecifierData::downcast(tag_info.data.clone()?);
+  let data = ESMSpecifierData::downcast_ref(tag_info.data.as_deref()?);
   parser
     .get_dependencies()
     .iter()
@@ -788,8 +795,9 @@ impl<'a> PureChecker<'a> {
   ) -> bool {
     let ast = parser.ast.ast;
     let callee = call.callee(ast);
-    if has_pure_comment(self.comments, expression.span(ast).start)
-      || has_pure_comment(self.comments, callee.span(ast).start)
+    let call_start = expression.span(ast).start;
+    if has_pure_comment(self.comments, call_start)
+      || has_pure_comment_before(self.comments, callee.span(ast).start, call_start)
     {
       return self.arguments_are_pure(parser, ast.nodes(call.arguments(ast)), callees);
     }

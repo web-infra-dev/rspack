@@ -40,6 +40,7 @@ use swc_next_ecma_ast::{
   MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey, PropertyKeyData,
   SourceType, Span, SymbolId, ThisExpression,
 };
+use swc_next_ecma_semantic::scope::ScopeFlags;
 use walk_this::ThisFreeState;
 pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expression};
 
@@ -199,6 +200,51 @@ impl RawMember {
 struct RawExtractedMemberExpressionChainData {
   object: Expr,
   members: RawMembers,
+}
+
+/// Advances from the outermost property towards the root, stopping at dynamic keys.
+struct MemberChain {
+  object: Expr,
+  plain: bool,
+}
+
+impl MemberChain {
+  fn new(object: Expr) -> Self {
+    Self {
+      object,
+      plain: true,
+    }
+  }
+
+  #[inline]
+  fn next(&mut self, ast: &Ast<'_>) -> Option<RawMember> {
+    let member = match ast.expr_data(self.object) {
+      ExprData::MemberExpression(member) => member,
+      ExprData::ChainExpression(chain) => {
+        let member = chain.expression(ast).as_member_expression(ast)?;
+        self.plain = false;
+        self.object = Expr::MemberExpression(member);
+        member
+      }
+      _ => return None,
+    };
+    let property = member.property(ast);
+    if member.computed(ast) {
+      if !member_property_key_data_can_be_atom(ast, ast.property_key_data(property)) {
+        return None;
+      }
+      self.plain = false;
+    } else {
+      property.as_identifier_name(ast)?;
+    }
+    let optional = member.optional(ast);
+    self.plain &= !optional;
+    self.object = member.object(ast);
+    Some(RawMember {
+      node: member,
+      optional,
+    })
+  }
 }
 
 /// Preserve extraction order (outermost first) for consumers that reverse it.
@@ -523,7 +569,6 @@ pub struct JavascriptParser<'parser> {
   /// The key and whether the object is the call receiver while walking `obj[key]`.
   pub(crate) computed_member: Option<(IdentifierReference, bool)>,
   pub(crate) namespace_keys: Option<FxHashMap<SymbolId, &'parser str>>,
-  pub(crate) member_expr_in_optional_chain: bool,
   pub(crate) semicolons: &'parser mut FxHashSet<u32>,
   pub(crate) statement_path: Vec<StatementPath>,
   pub(crate) prev_statement: Option<StatementPath>,
@@ -731,7 +776,6 @@ impl<'parser> JavascriptParser<'parser> {
       parser_exports_state,
       worker_index: 0,
       module_identifier,
-      member_expr_in_optional_chain: false,
       destructuring_assignment_properties: Default::default(),
       dynamic_import_references: Default::default(),
       common_js_require_references: Default::default(),
@@ -1165,14 +1209,27 @@ impl<'parser> JavascriptParser<'parser> {
     let ExprData::IdentifierReference(identifier) = self.ast.ast.expr_data(root) else {
       return self.get_name_info_from_variable(root.get_root_name(self.ast.ast)?);
     };
+    let state = self.resolve_member_root(identifier);
+    self.get_identifier_name_info(identifier, state)
+  }
+
+  #[inline]
+  fn resolve_member_root(&mut self, identifier: IdentifierReference) -> Option<BindingState> {
     let resolution = self
       .definitions_db
       .semantic_context
       .identifier_resolution(self.ast, identifier);
-    let Some(state) = self
+    self
       .definitions_db
       .resolve_identifier(self.ast, identifier, resolution)
-    else {
+  }
+
+  fn get_identifier_name_info(
+    &self,
+    identifier: IdentifierReference,
+    state: Option<BindingState>,
+  ) -> Option<NameInfo<'_>> {
+    let Some(state) = state else {
       let ast = self.ast.ast;
       return Some(NameInfo {
         name: ast.get_utf8(identifier.name(ast)),
@@ -1381,30 +1438,38 @@ impl<'parser> JavascriptParser<'parser> {
         if !allowed_types.contains(AllowedMemberTypes::Expression) {
           return None;
         }
-        let NameInfo {
-          name: resolved_root,
-          info: root_info,
-        } = self.get_name_info_from_root(object)?;
-
-        let (mut members, mut members_optionals, mut member_ranges) =
-          materialize_members(ast, &members);
-        let name = object_and_members_to_name(resolved_root, &members);
-        members.reverse();
-        members_optionals.reverse();
-        member_ranges.reverse();
-        Some(MemberExpressionInfo::Expression(ExpressionExpressionInfo {
-          name,
-          root_info: root_info.map_or_else(
-            || ExportedVariableInfo::Name(Atom::from(resolved_root)),
-            |i| ExportedVariableInfo::VariableInfo(i.binding_state()),
-          ),
-          members,
-          members_optionals,
-          member_ranges,
-        }))
+        let root = self.get_name_info_from_root(object)?;
+        Some(Self::expression_member_info(ast, root, &members))
       }
       _ => None,
     }
+  }
+
+  fn expression_member_info(
+    ast: &Ast<'_>,
+    root: NameInfo<'_>,
+    members: &[RawMember],
+  ) -> MemberExpressionInfo {
+    let NameInfo {
+      name: resolved_root,
+      info: root_info,
+    } = root;
+
+    let (mut members, mut members_optionals, mut member_ranges) = materialize_members(ast, members);
+    let name = object_and_members_to_name(resolved_root, &members);
+    members.reverse();
+    members_optionals.reverse();
+    member_ranges.reverse();
+    MemberExpressionInfo::Expression(ExpressionExpressionInfo {
+      name,
+      root_info: root_info.map_or_else(
+        || ExportedVariableInfo::Name(Atom::from(resolved_root)),
+        |i| ExportedVariableInfo::VariableInfo(i.binding_state()),
+      ),
+      members,
+      members_optionals,
+      member_ranges,
+    })
   }
 
   pub fn get_member_expression_info_from_expr(
@@ -1446,43 +1511,15 @@ impl<'parser> JavascriptParser<'parser> {
     &self,
     expr: Expr,
   ) -> RawExtractedMemberExpressionChainData {
-    let ast = self.ast.ast;
-    let mut object = expr;
+    let mut chain = MemberChain::new(expr);
     let mut members = RawMembers::new();
-    let mut in_optional_chain = self.member_expr_in_optional_chain;
-    loop {
-      match ast.expr_data(object) {
-        ExprData::MemberExpression(expr) => {
-          let property = expr.property(ast);
-          if expr.computed(ast) {
-            let property_data = ast.property_key_data(property);
-            if !member_property_key_data_can_be_atom(ast, property_data) {
-              break;
-            }
-          } else if property.as_identifier_name(ast).is_none() {
-            break;
-          }
-          let member_object = expr.object(ast);
-          members.push(RawMember {
-            node: expr,
-            optional: in_optional_chain || expr.optional(ast),
-          });
-          object = member_object;
-          in_optional_chain = false;
-        }
-        ExprData::ChainExpression(expr) => {
-          let expression = expr.expression(ast);
-          if let Some(member) = expression.as_member_expression(ast) {
-            in_optional_chain = member.optional(ast);
-            object = Expr::MemberExpression(member);
-          } else {
-            break;
-          }
-        }
-        _ => break,
-      }
+    while let Some(member) = chain.next(self.ast.ast) {
+      members.push(member);
     }
-    RawExtractedMemberExpressionChainData { object, members }
+    RawExtractedMemberExpressionChainData {
+      object: chain.object,
+      members,
+    }
   }
 
   fn enter_ident<F>(&mut self, ident: BindingIdentifier, on_ident: F)
@@ -1587,22 +1624,15 @@ impl<'parser> JavascriptParser<'parser> {
     C: FnOnce(&mut Self, CallExpression) -> R,
     M: FnOnce(&mut Self, MemberExpression) -> R,
   {
-    let member_expr_in_optional_chain = self.member_expr_in_optional_chain;
     let ast = self.ast.ast;
     let expression = expr.expression(ast);
-    let ret = if let Some(call) = expression.as_call_expression(ast) {
-      if call.callee(ast).is_member_expression(ast) {
-        self.member_expr_in_optional_chain = call.optional(ast);
-      }
+    if let Some(call) = expression.as_call_expression(ast) {
       on_call(self, call)
     } else if let Some(member) = expression.as_member_expression(ast) {
-      self.member_expr_in_optional_chain = member.optional(ast);
       on_member(self, member)
     } else {
       unreachable!("chain expression must contain a call or member expression")
-    };
-    self.member_expr_in_optional_chain = member_expr_in_optional_chain;
-    ret
+    }
   }
 
   fn enter_declaration<F>(&mut self, decl: Decl, on_ident: F)
@@ -1719,7 +1749,7 @@ impl<'parser> JavascriptParser<'parser> {
         .semantic
         .scope(self.definitions_db.semantic_context.scope)
         .flags
-        .strict
+        .contains(ScopeFlags::STRICT)
     {
       return;
     }

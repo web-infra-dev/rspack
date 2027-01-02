@@ -5,7 +5,7 @@ use rspack_cacheable::{
 use rspack_core::{
   AsContextDependency, AsDependencyCodeGeneration, Dependency, DependencyCategory, DependencyId,
   DependencyType, ExportsInfoArtifact, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
-  ReferencedExport, ResourceIdentifier, RuntimeSpec, create_exports_object_referenced,
+  ReferencedExport, ResourceIdentifier, RuntimeSpecRef, create_exports_object_referenced,
 };
 use rspack_intern::IndexAtomSet;
 
@@ -58,7 +58,7 @@ impl Dependency for ClientReferenceDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&RuntimeSpec>,
+    _runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     // An empty set and `*` both mean this client reference needs the whole
     // exports object, not a narrowed list of named exports.

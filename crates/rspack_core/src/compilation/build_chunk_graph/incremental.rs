@@ -11,7 +11,6 @@ use crate::{
   AsyncDependenciesBlockId, AsyncDependenciesBlockIdSet, ChunkGroupKind, ChunkGroupUkey, ChunkUkey,
   Compilation, GroupOptions, ModuleIdentifier, RuntimeSpec,
   incremental::{IncrementalPasses, Mutation},
-  is_runtime_equal,
 };
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -876,7 +875,7 @@ impl CodeSplitter {
     cache.can_rebuild
       && !self.available_modules_affected(cache, new_available_modules)
       && options == cache.options.as_ref()
-      && is_runtime_equal(runtime, &cache.runtime)
+      && runtime == &cache.runtime
   }
 
   pub fn available_modules_affected(

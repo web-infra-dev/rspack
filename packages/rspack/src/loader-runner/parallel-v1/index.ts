@@ -3,8 +3,9 @@ import { pickCustomBuildInfoFields } from '../../BuildInfo';
 import type { Compiler } from '../../Compiler';
 import type { LoaderContext } from '../../config/adapterRuleUse';
 import { NormalModule } from '../../NormalModule';
+import { IS_NODE_WASI_BINDING } from '../../util/bindingTarget';
 import type { LoaderObject } from '../shared';
-import { convertArgs, isWasmBinding, runSyncOrAsync } from '../utils';
+import { convertArgs, runSyncOrAsync } from '../utils';
 import { createParallelV1Handlers } from './handlers';
 import { run } from './service';
 
@@ -35,11 +36,10 @@ export function createParallelV1Executor({
   // A buffer backed by WASM linear memory retains the entire backing store
   // after crossing the worker boundary, so a cached loader must stay on the
   // main thread to avoid copying the whole WASM memory through N-API.
-  const isWasm = isWasmBinding();
   const enableParallelism = (
     currentLoaderObject: LoaderObject | null | undefined,
   ) => {
-    if (isWasm && currentLoaderObject?.cache) return false;
+    if (IS_NODE_WASI_BINDING && currentLoaderObject?.cache) return false;
     return Boolean(currentLoaderObject?.parallel);
   };
 

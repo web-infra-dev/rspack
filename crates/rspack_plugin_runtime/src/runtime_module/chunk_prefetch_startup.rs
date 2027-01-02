@@ -13,7 +13,7 @@ static CHUNK_PREFETCH_STARTUP_TEMPLATE: &str = include_str!("runtime/chunk_prefe
 static CHUNK_PREFETCH_STARTUP_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntimeRequirements> =
   LazyLock::new(|| extract_runtime_globals_from_ejs(CHUNK_PREFETCH_STARTUP_TEMPLATE));
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct ChunkPrefetchStartupRuntimeModule {
   startup_chunks: Vec<(Vec<ChunkUkey>, Vec<ChunkUkey>)>,
@@ -30,10 +30,6 @@ impl ChunkPrefetchStartupRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for ChunkPrefetchStartupRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   runtime_module_template!(source = CHUNK_PREFETCH_STARTUP_TEMPLATE);
 
   async fn generate(

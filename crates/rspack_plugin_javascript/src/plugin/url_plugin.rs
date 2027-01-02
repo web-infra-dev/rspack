@@ -4,9 +4,9 @@ use std::sync::LazyLock;
 
 use rspack_core::{
   ChunkInitFragments, ChunkUkey, CodeGenerationDataFilename, Compilation, CompilationParams,
-  CompilerCompilation, DependencyId, ImportMetaKnownProperties, JavascriptParserUrl, Module,
-  ModuleType, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions, PathData, Plugin,
-  PublicPath, RuntimeCodeTemplate, RuntimeGlobals, RuntimeSpec, SourceType, URLStaticMode,
+  CompilerCompilation, DependencyId, JavascriptParserUrl, Module, ModuleType,
+  NormalModuleFactoryParser, ParserAndGenerator, ParserOptions, PathData, Plugin, PublicPath,
+  RuntimeCodeTemplate, RuntimeGlobals, RuntimeSpec, SourceType, URLStaticMode,
   get_js_chunk_filename_template, get_undo_path,
   rspack_sources::{BoxSource, ReplaceSource, SourceExt},
 };
@@ -56,7 +56,7 @@ async fn get_chunk_output_path(compilation: &Compilation, chunk_ukey: ChunkUkey)
           &SourceType::JavaScript,
           compilation.options.output.hash_digest_length,
         ))
-        .runtime(chunk.runtime().as_str()),
+        .runtime(chunk.runtime().as_str(&compilation.runtime_names)),
     )
     .await
 }
@@ -161,12 +161,12 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
-  let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
-  hooks
-    .write()
-    .await
-    .render_module_content
-    .tap(render_module_content::new(self));
+  JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, hooks| {
+    hooks
+      .render_module_content
+      .tap(render_module_content::new(plugin));
+  })
+  .await;
   Ok(())
 }
 #[plugin_hook(NormalModuleFactoryParser for URLPlugin)]
@@ -182,12 +182,7 @@ fn normal_module_factory_parser(
       .expect("should at least have a global javascript parser options");
 
     if !matches!(options.url, Some(JavascriptParserUrl::Disable)) {
-      parser.add_parser_plugin(Box::new(crate::parser_plugin::URLPlugin {
-        mode: options.url,
-        import_meta_url_enabled: options
-          .import_meta()
-          .is_known_property_enabled(ImportMetaKnownProperties::URL),
-      }));
+      parser.add_parser_plugin(Box::new(crate::parser_plugin::URLPlugin));
     }
   }
 

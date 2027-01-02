@@ -23,7 +23,7 @@ type OptionsByType = SmallVec<[(ModuleType, Arc<ModuleRuleOptions>); 1]>;
 pub struct ModuleRuleOptionsStore(FxDashMap<ModuleRuleEffectIndices, OptionsByType>);
 
 impl ModuleOptions {
-  /// Lazily resolve options, including when a module is restored from the filesystem cache.
+  /// Share resolved options across modules matching the same effects and module type.
   pub fn get_rule_options(
     &self,
     indices: &ModuleRuleEffectIndices,

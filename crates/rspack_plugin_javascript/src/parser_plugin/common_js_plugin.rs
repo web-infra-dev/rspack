@@ -279,6 +279,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsPlugin {
     _callee_members: &[Atom],
     _call_expr: CallExpression,
     _members: &[Atom],
+    _members_optionals: &[bool],
     _member_ranges: &[Span],
     for_name: &str,
   ) -> Option<bool> {
@@ -293,6 +294,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsPlugin {
     _callee_members: &[Atom],
     _inner_call_expr: CallExpression,
     _members: &[Atom],
+    _members_optionals: &[bool],
     _member_ranges: &[Span],
     for_name: &str,
   ) -> Option<bool> {

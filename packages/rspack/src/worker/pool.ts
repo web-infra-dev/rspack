@@ -5,11 +5,11 @@ import { SHARE_ENV, threadId } from 'node:worker_threads';
 import { closeJsTaskPool, ensureJsTaskPool } from '@rspack/binding';
 import type { Tinypool } from 'tinypool' with { 'resolution-mode': 'import' };
 import type { Compiler } from '../Compiler';
-import { isWasmBinding } from '../util/isWasmBinding';
+import { IS_NODE_WASI_BINDING } from '../util/bindingTarget';
 import type { WorkerThreadData } from './types';
 
 export function getOwnerThreadId(): number {
-  return isWasmBinding() ? 0 : threadId;
+  return IS_NODE_WASI_BINDING ? 0 : threadId;
 }
 
 let maxWorkers: number | undefined;
@@ -131,7 +131,7 @@ export function ensureWorkerPool(): Promise<Tinypool> {
 const registeredWorkerPoolCompilers = new WeakSet<Compiler>();
 
 export function registerWorkerPool(compiler: Compiler): void {
-  if (IS_BROWSER || isWasmBinding()) return;
+  if (IS_BROWSER || IS_NODE_WASI_BINDING) return;
   const ready = ensureWorkerPool();
   if (!registeredWorkerPoolCompilers.has(compiler)) {
     registeredWorkerPoolCompilers.add(compiler);

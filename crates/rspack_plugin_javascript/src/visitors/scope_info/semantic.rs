@@ -72,7 +72,7 @@ fn symbol_binding(
     index: NonZeroU32::new(symbol_start + symbol.index() as u32 + 1)
       .expect("semantic symbol indices start at one"),
     scope: SemanticScopeId(
-      NonZeroU32::new(scope_start + semantic.scope_of_symbol(symbol).raw())
+      NonZeroU32::new(scope_start + semantic.scope_of_symbol(symbol).index() as u32 + 1)
         .expect("semantic scope indices start at one"),
     ),
   }
@@ -98,16 +98,13 @@ impl<'ast> SemanticStore<'ast> {
         .scope_of(ast.program.node_id())
         .expect("program has a semantic scope"),
     };
-    let scope_count = ast.semantic.iter_scopes().count() as u32;
+    let scope_count = ast.semantic.scope_count() as u32;
     self.scope_count = self
       .scope_count
       .checked_add(scope_count)
       .filter(|count| *count < u32::MAX - 1)
       .expect("too many semantic scopes");
-    let mut symbol_count = 0;
-    for entry in ast.semantic.iter_symbols() {
-      symbol_count = symbol_count.max(entry.id.index() + 1);
-    }
+    let symbol_count = ast.semantic.symbol_count();
     let symbol_end = info
       .symbol_start
       .checked_add(u32::try_from(symbol_count).expect("too many semantic bindings"))
@@ -354,8 +351,7 @@ impl<'ast> ScopeInfoDB<'ast> {
         return state.defined();
       }
       let scope = self.semantic_context.scope_start as usize
-        + parsed.semantic.scope_of_symbol(symbol).raw() as usize
-        - 1;
+        + parsed.semantic.scope_of_symbol(symbol).index();
       if let Some(owner) = self.semantic_scope_owners[scope] {
         return Some(BindingState::Normal(owner));
       }
@@ -437,7 +433,7 @@ impl<'ast> ScopeInfoDB<'ast> {
   pub fn initialize_scope_bindings(&mut self) {
     let scope = self.current_scope();
     let id = SemanticScopeId::from_index(
-      self.semantic_context.scope_start as usize + self.semantic_context.scope.raw() as usize - 1,
+      self.semantic_context.scope_start as usize + self.semantic_context.scope.index(),
     );
     if self.semantic_scope_owners[id.index()].is_none() {
       self.semantic_scope_owners[id.index()] = Some(scope);
@@ -452,8 +448,7 @@ impl<'ast> ScopeInfoDB<'ast> {
     for symbol in parsed.semantic.bindings(self.semantic_context.scope) {
       if parsed
         .semantic
-        .symbol(symbol)
-        .flags
+        .symbol_flags(symbol)
         .contains(SymbolFlags::PARAMETER)
       {
         let index = symbol_binding(
@@ -482,8 +477,7 @@ impl<'ast> ScopeInfoDB<'ast> {
     for symbol in parsed.semantic.bindings(self.semantic_context.scope) {
       if !parsed
         .semantic
-        .symbol(symbol)
-        .flags
+        .symbol_flags(symbol)
         .visible_in(ReferenceSpace::Value)
       {
         continue;
@@ -502,7 +496,7 @@ impl<'ast> ScopeInfoDB<'ast> {
       if self.expect_get_variable(state).declared_scope != scope {
         continue;
       }
-      let name = parsed.semantic.symbol(symbol).name;
+      let name = parsed.semantic.symbol_name(symbol);
       let name = parsed.ast.get_wtf8(name).to_string_lossy();
       // The overlay has already supplied visible metadata for names it owns,
       // including tombstones and persistent ancestor writes.

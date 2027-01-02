@@ -10,6 +10,7 @@ pub(crate) mod injected;
 mod live_stat;
 pub(crate) mod messages;
 pub(crate) mod rebind;
+pub(crate) mod symlink_scope;
 pub(crate) mod time_info;
 pub(crate) mod types;
 pub(crate) mod watch_batch;

@@ -28,6 +28,24 @@ use crate::{
   plugin::RSPACK_ESM_RUNTIME_CHUNK,
 };
 
+pub(super) fn inline_runtime_exports(
+  compilation: &Compilation,
+  chunk: &ChunkUkey,
+) -> impl Iterator<Item = RuntimeGlobals> {
+  let renderer = renderer_for(
+    compilation
+      .runtime_template
+      .render_mode()
+      .chunk_render_mode(),
+  );
+  let requirements = if renderer.renders_inline_runtime_exports(compilation, chunk) {
+    *ChunkGraph::get_tree_runtime_requirements(compilation, chunk)
+  } else {
+    RuntimeGlobals::empty()
+  };
+  runtime_mode::runtime_global_definitions(requirements)
+}
+
 /// Returns `true` when the module produces only CSS output (native CSS via
 /// `experiments.css` or the synthetic `CssModule` from `CssExtractRspackPlugin`).
 /// These modules have no JS factory and must be skipped in the ESM render paths
@@ -88,9 +106,22 @@ use crate::EsmLibraryPlugin;
 pub(super) struct RequestSlot {
   pub imports: ConcatSource,
   pub re_exports: ConcatSource,
+  has_star_export: bool,
 }
 
 type RequestSlots = FxIndexMap<RawImportSource, RequestSlot>;
+
+impl RequestSlot {
+  fn add_star_export(&mut self, source: &str) {
+    if !self.has_star_export {
+      self.has_star_export = true;
+      self.re_exports.add(RawStringSource::from(format!(
+        "export * from {};\n",
+        rspack_util::json_stringify_str(source)
+      )));
+    }
+  }
+}
 
 impl EsmLibraryPlugin {
   fn get_entrypoint(chunk_ukey: ChunkUkey, compilation: &Compilation) -> Option<&ChunkGroup> {
@@ -194,7 +225,7 @@ impl EsmLibraryPlugin {
             &SourceType::JavaScript,
             compilation.options.output.hash_digest_length,
           ))
-          .runtime(chunk.runtime().as_str()),
+          .runtime(chunk.runtime().as_str(&compilation.runtime_names)),
         asset_info,
       )
       .await?;
@@ -214,12 +245,26 @@ impl EsmLibraryPlugin {
         let module = module_graph
           .module_by_identifier(m)
           .expect("should have module");
-        let preserved_asset_import = compilation
+        let code = compilation
           .code_generation_results
-          .get(m, Some(chunk.runtime()))
+          .get(m, Some(chunk.runtime()));
+        let preserved_asset_import = code
           .data()
           .get::<CodeGenerationDataPreservedAssetImport>()
           .cloned();
+        let mut linked = None;
+        if let Some(calls) = chunk_link.factory_calls.get(m)
+          && let Some(source) = code.get(&SourceType::JavaScript)
+        {
+          for (key, spans) in calls {
+            if let Some(getter) = chunk_link.namespace_getters.get(key) {
+              let output = linked.get_or_insert_with(|| ReplaceSource::new(source.clone()));
+              for span in spans {
+                output.replace_compact(span.start, span.end, getter.as_str().into());
+              }
+            }
+          }
+        }
 
         let hooks = hooks.read().await;
         let Some((module_source, init_fragments)) = render_module(
@@ -233,6 +278,7 @@ impl EsmLibraryPlugin {
           &hooks,
           module_runtime_template,
           Some(&module_runtime_scope),
+          linked.map(|source| source.boxed()),
         )
         .await?
         else {
@@ -378,6 +424,54 @@ var {} = {{}};
       }
     }
 
+    if let Some(refresh) = &chunk_link.namespace_refresh {
+      // The original getters stay live. Discover only names missing from the
+      // captured namespace, following the same prototype bounds as the runtime.
+      render_source.add(RawStringSource::from(format!(
+        r#"function {refresh}(ns) {{
+  if (!Object.isExtensible(ns)) return ns;
+  var value = ns.default, getProto = Object.getPrototypeOf;
+  var functionProto = getProto(getProto);
+  for (var obj = value; obj && (typeof obj === "object" || typeof obj === "function") &&
+      obj !== Object.prototype && obj !== Array.prototype && obj !== functionProto;
+      obj = getProto(obj)) {{
+    Object.getOwnPropertyNames(obj).forEach(function(key) {{
+      if (!(key in ns)) Object.defineProperty(ns, key, {{
+        enumerable: true, get: function() {{ return value[key]; }}
+      }});
+    }});
+  }}
+  return ns;
+}}
+"#
+      )));
+    }
+    for (init, (ns, mode, current)) in &chunk_link.namespace_initializers {
+      let create = module_runtime_template
+        .render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+      let reuse = if *mode == 2 {
+        let refresh = chunk_link
+          .namespace_refresh
+          .as_ref()
+          .expect("named namespace");
+        format!("{refresh}(existing)")
+      } else {
+        "existing".to_string()
+      };
+      render_source.add(RawStringSource::from(format!(
+        r#"var {ns}, {current};
+function {init}(value) {{
+  var existing = {ns} && Object.is({ns}.default, value) ? {ns} :
+    {current} && Object.is({current}.default, value) ? {current} : null;
+  if (existing) return {reuse};
+  {current} = {create}(value, {mode});
+  if (!{ns}) {ns} = {current};
+  return {current};
+}}
+"#
+      )));
+    }
+
     // render namespace object before render module contents
     let mut namespace_object_sources = chunk_link
       .namespace_object_sources
@@ -498,7 +592,7 @@ var {} = {{}};
       }
       if already_required.insert(*m) {
         runtime_requirements.insert(RuntimeGlobals::REQUIRE);
-        render_source.add(required_info.render(compilation, module_runtime_template));
+        render_source.add(required_info.render(compilation, chunk_link, module_runtime_template));
         render_source.add(RawStringSource::from_static("\n"));
       }
     }
@@ -616,11 +710,9 @@ var {} = {{}};
       let Some(source) = Self::parse_external_request(&contents.start) else {
         continue;
       };
-      request_slots
-        .entry(source)
-        .or_default()
-        .imports
-        .add(RawStringSource::from(contents.start));
+      let slot = request_slots.entry(source).or_default();
+      slot.has_star_export |= Self::is_rslib_star_reexport_fragment(fragment.key());
+      slot.imports.add(RawStringSource::from(contents.start));
       moved_fragment_keys.insert(fragment.key().clone());
     }
     chunk_init_fragments.retain(|fragment| !moved_fragment_keys.contains(fragment.key()));
@@ -639,10 +731,7 @@ var {} = {{}};
         .or_default();
       for name in export_names {
         if name == "*" {
-          slot.re_exports.add(RawStringSource::from(format!(
-            "export * from {};\n",
-            rspack_util::json_stringify_str(source)
-          )));
+          slot.add_star_export(source);
         } else {
           let name_str = export_name(name).expect("should have export_name");
           slot.re_exports.add(RawStringSource::from(format!(
@@ -697,6 +786,21 @@ var {} = {{}};
       stmt.push_str(&rspack_util::json_stringify_str(&from_str));
       stmt.push_str(";\n");
       slot.re_exports.add(RawStringSource::from(stmt));
+    }
+
+    // Request the original chunks first to preserve evaluation order. The owner's
+    // directory can change even when this facade is reused from the render cache.
+    for (owner, request) in &chunk_link.facade_star_exports {
+      let source = if request.starts_with("./") || request.starts_with("../") {
+        let id = get_chunk(compilation, *owner).expect_id().as_str();
+        Cow::Owned(format!("__RSPACK_ESM_DIR_{}:{id}{request}", id.len()))
+      } else {
+        Cow::Borrowed(request.as_str())
+      };
+      request_slots
+        .entry(RawImportSource::Source((source.to_string(), None)))
+        .or_default()
+        .add_star_export(&source);
     }
 
     let mut re_export_source = ConcatSource::default();
@@ -895,7 +999,7 @@ var {} = {{}};
         continue;
       }
 
-      source.add(interop_info.render(compilation, runtime_template));
+      source.add(interop_info.render(compilation, chunk_link, runtime_template));
     }
 
     source

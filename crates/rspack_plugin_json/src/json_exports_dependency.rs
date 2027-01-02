@@ -88,17 +88,19 @@ fn get_exports_from_data(
     | JsonValue::Boolean(_) => {
       return None;
     }
-    JsonValue::Object(obj) => obj
-      .iter()
-      .map(|(k, v)| {
-        ExportNameOrSpec::ExportSpec(ExportSpec {
+    JsonValue::Object(obj) => {
+      // The object iterator doesn't report a size hint to collect.
+      let mut exports = Vec::with_capacity(obj.len());
+      for (k, v) in obj.iter() {
+        exports.push(ExportNameOrSpec::ExportSpec(ExportSpec {
           name: k.into(),
           can_mangle: Some(true),
           exports: get_exports_from_data(v, exports_depth, cur_depth + 1),
           ..Default::default()
-        })
-      })
-      .collect::<Vec<_>>(),
+        }));
+      }
+      exports
+    }
     JsonValue::Array(arr) => {
       if arr.len() > 100 {
         return None;

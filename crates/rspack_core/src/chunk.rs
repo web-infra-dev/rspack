@@ -1,6 +1,6 @@
 mod asset_files;
 
-use std::fmt::Debug;
+use std::{cmp::Ordering, fmt::Debug};
 
 use itertools::Itertools;
 use rayon::prelude::*;
@@ -9,7 +9,6 @@ use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_util::fx_hash::{FxIndexMap, FxIndexSet};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-use ustr::Ustr;
 
 pub(crate) use self::asset_files::ChunkFileLookup;
 use crate::{
@@ -60,7 +59,7 @@ pub struct ChunkRenderResult {
 pub struct ChunkSplitData {
   groups: HashSet<ChunkGroupUkey>,
   id_name_hints: HashSet<String>,
-  runtimes: Vec<Ustr>,
+  runtime: RuntimeSpec,
 }
 
 impl ChunkSplitData {
@@ -68,29 +67,19 @@ impl ChunkSplitData {
     Self {
       groups: HashSet::with_capacity_and_hasher(groups, Default::default()),
       id_name_hints: HashSet::with_capacity_and_hasher(id_name_hints, Default::default()),
-      runtimes: Vec::new(),
+      runtime: RuntimeSpec::default(),
     }
   }
 
   fn add_runtime(&mut self, runtime: &RuntimeSpec) {
-    self.runtimes.extend(runtime.iter().copied());
+    self.runtime.extend(runtime);
   }
 
   pub fn apply_to(self, chunk: &mut Chunk) {
     chunk.groups.extend(self.groups);
     chunk.id_name_hints.extend(self.id_name_hints);
-    if !self.runtimes.is_empty() {
-      let runtime = if chunk.runtime.is_empty() {
-        self.runtimes.into_iter().collect::<RuntimeSpec>()
-      } else {
-        chunk
-          .runtime
-          .iter()
-          .copied()
-          .chain(self.runtimes)
-          .collect::<RuntimeSpec>()
-      };
-      chunk.runtime = runtime;
+    if !self.runtime.is_empty() {
+      chunk.runtime.extend(&self.runtime);
     }
   }
 }
@@ -114,6 +103,13 @@ pub struct Chunk {
   auxiliary_files: HashSet<String>,
   chunk_reason: Option<String>,
   rendered: bool,
+}
+
+// Keep one comparator type so the different group iterators share the same slice sort.
+fn group_index_comparator(
+  chunk_group_by_ukey: &ChunkGroupByUkey,
+) -> impl Fn(&&ChunkGroupUkey, &&ChunkGroupUkey) -> Ordering {
+  move |a, b| sort_group_by_index(a, b, chunk_group_by_ukey)
 }
 
 impl Chunk {
@@ -340,7 +336,7 @@ impl Chunk {
     self
       .groups
       .iter()
-      .sorted_by(|a, b| sort_group_by_index(a, b, chunk_group_by_ukey))
+      .sorted_by(group_index_comparator(chunk_group_by_ukey))
   }
 
   pub fn get_entry_options<'a>(
@@ -584,7 +580,7 @@ impl Chunk {
         for child_ukey in chunk_group
           .children
           .iter()
-          .sorted_by(|a, b| sort_group_by_index(a, b, chunk_group_by_ukey))
+          .sorted_by(group_index_comparator(chunk_group_by_ukey))
         {
           if let Some(chunk_group) = chunk_group_by_ukey.get(child_ukey) {
             queue.insert(chunk_group.ukey);
@@ -672,7 +668,7 @@ impl Chunk {
         for child_ukey in chunk_group
           .children
           .iter()
-          .sorted_by(|a, b| sort_group_by_index(a, b, chunk_group_by_ukey))
+          .sorted_by(group_index_comparator(chunk_group_by_ukey))
         {
           if let Some(chunk_group) = chunk_group_by_ukey.get(child_ukey) {
             if chunk_group.is_initial() && !initial_queue.contains(&chunk_group.ukey) {
@@ -847,7 +843,7 @@ impl Chunk {
       for child_group_ukey in group
         .children
         .iter()
-        .sorted_by(|a, b| sort_group_by_index(a, b, chunk_group_by_ukey))
+        .sorted_by(group_index_comparator(chunk_group_by_ukey))
       {
         let child_group = chunk_group_by_ukey.expect_get(child_group_ukey);
         let order = child_group
