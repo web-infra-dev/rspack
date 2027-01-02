@@ -10,7 +10,8 @@ use rkyv::{
   rancor::{Fallible, Source as RkyvSource},
   ser::Writer,
   string::{ArchivedString, StringResolver},
-  with::{ArchiveWith, DeserializeWith, Map, SerializeWith},
+  vec::{ArchivedVec, VecResolver},
+  with::{ArchiveWith, AsString, DeserializeWith, Map, SerializeWith},
 };
 pub use source_map_input::SourceMapInput;
 use triomphe::ThinArc;
@@ -119,6 +120,84 @@ pub struct CacheableReplacement {
   pub enforce: u8,
 }
 
+/// Keep the original edits alive while writing. Only reads need owned replacements.
+pub struct CacheableReplacements(ReplacementStorage);
+
+enum ReplacementStorage {
+  Shared(BoxSource),
+  Owned(Vec<CacheableReplacement>),
+}
+
+fn edits(source: &BoxSource) -> &[crate::Replacement] {
+  source
+    .as_ref()
+    .as_any()
+    .downcast_ref::<ReplaceSource>()
+    .expect("expected a replacement source")
+    .replacements()
+}
+
+#[derive(rkyv::Archive, rkyv::Serialize)]
+#[rkyv(as = ArchivedCacheableReplacement, serialize_bounds(__S: Writer, __S::Error: RkyvSource))]
+struct ReplacementRef<'a> {
+  start: u32,
+  end: u32,
+  #[rkyv(omit_bounds, with = AsString)]
+  content: &'a str,
+  #[rkyv(omit_bounds, with = Map<AsString>)]
+  name: Option<&'a str>,
+  enforce: u8,
+}
+
+impl rkyv::Archive for CacheableReplacements {
+  type Archived = ArchivedVec<ArchivedCacheableReplacement>;
+  type Resolver = VecResolver;
+
+  fn resolve(&self, resolver: Self::Resolver, out: Place<Self::Archived>) {
+    let len = match &self.0 {
+      ReplacementStorage::Shared(s) => edits(s).len(),
+      ReplacementStorage::Owned(v) => v.len(),
+    };
+    ArchivedVec::resolve_from_len(len, resolver, out);
+  }
+}
+
+impl<S> rkyv::Serialize<S> for CacheableReplacements
+where
+  S: Writer + rkyv::ser::Allocator + Fallible + ?Sized,
+  S::Error: RkyvSource,
+{
+  fn serialize(&self, s: &mut S) -> Result<VecResolver, S::Error> {
+    match &self.0 {
+      ReplacementStorage::Owned(v) => ArchivedVec::serialize_from_slice(v, s),
+      ReplacementStorage::Shared(src) => {
+        let iter = edits(src).iter().map(|r| ReplacementRef {
+          start: r.start(),
+          end: r.end(),
+          content: r.content(),
+          name: r.name(),
+          enforce: match r.enforce() {
+            ReplacementEnforce::Pre => 0,
+            ReplacementEnforce::Normal => 1,
+            ReplacementEnforce::Post => 2,
+          },
+        });
+        ArchivedVec::serialize_from_iter::<ReplacementRef, _, _>(iter, s)
+      }
+    }
+  }
+}
+
+impl<D: Fallible<Error: RkyvSource> + ?Sized> rkyv::Deserialize<CacheableReplacements, D>
+  for ArchivedVec<ArchivedCacheableReplacement>
+{
+  fn deserialize(&self, d: &mut D) -> Result<CacheableReplacements, D::Error> {
+    Ok(CacheableReplacements(ReplacementStorage::Owned(
+      rkyv::Deserialize::deserialize(self, d)?,
+    )))
+  }
+}
+
 /// Serializable representation of a [`BoxSource`].
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(serialize_bounds(
@@ -175,7 +254,7 @@ pub enum CacheableSource {
     #[rkyv(omit_bounds)]
     inner: Box<CacheableSource>,
     /// The replacements.
-    replacements: Vec<CacheableReplacement>,
+    replacements: CacheableReplacements,
   },
   /// [`CachedSource`]
   Cached {
@@ -216,8 +295,8 @@ fn to_cache_json(map: &SourceMap) -> String {
 }
 
 /// Convert a [`Source`] trait object into a serializable [`CacheableSource`].
-pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
-  let source = source.as_any();
+pub fn to_cacheable(boxed: &BoxSource) -> CacheableSource {
+  let source = boxed.as_ref().as_any();
   if let Some(s) = source.downcast_ref::<DevToolMapSource>() {
     return CacheableSource::DevToolMap {
       map: Box::new(s.original_map().into()),
@@ -225,13 +304,13 @@ pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
   }
   if let Some(s) = source.downcast_ref::<DevToolCodeSource>() {
     return CacheableSource::DevToolCode {
-      inner: Box::new(to_cacheable(s.inner().as_ref())),
+      inner: Box::new(to_cacheable(s.inner())),
       suffix: s.suffix().source().into_string_lossy().into_owned(),
     };
   }
   if let Some(s) = source.downcast_ref::<CachedSource>() {
     return CacheableSource::Cached {
-      inner: Box::new(to_cacheable(s.inner().as_ref())),
+      inner: Box::new(to_cacheable(s.inner())),
     };
   }
 
@@ -267,33 +346,14 @@ pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
 
   if let Some(s) = source.downcast_ref::<ConcatSource>() {
     return CacheableSource::Concat {
-      children: s
-        .children()
-        .iter()
-        .map(|c| to_cacheable(c.as_ref()))
-        .collect(),
+      children: s.children().iter().map(to_cacheable).collect(),
     };
   }
 
   if let Some(s) = source.downcast_ref::<ReplaceSource>() {
-    let replacements = s
-      .replacements()
-      .iter()
-      .map(|r| CacheableReplacement {
-        start: r.start(),
-        end: r.end(),
-        content: r.content().into(),
-        name: r.name().map(|n| n.to_string()),
-        enforce: match r.enforce() {
-          ReplacementEnforce::Pre => 0,
-          ReplacementEnforce::Normal => 1,
-          ReplacementEnforce::Post => 2,
-        },
-      })
-      .collect();
     return CacheableSource::Replace {
-      inner: Box::new(to_cacheable(s.inner().as_ref())),
-      replacements,
+      inner: Box::new(to_cacheable(s.inner())),
+      replacements: CacheableReplacements(ReplacementStorage::Shared(boxed.clone())),
     };
   }
 
@@ -342,8 +402,23 @@ pub fn from_cacheable(cacheable: CacheableSource) -> BoxSource {
       inner,
       replacements,
     } => {
-      let inner = from_cacheable(*inner);
-      let mut source = ReplaceSource::new(inner);
+      let mut source = ReplaceSource::new(from_cacheable(*inner));
+      let replacements = match replacements.0 {
+        ReplacementStorage::Owned(v) => v,
+        ReplacementStorage::Shared(src) => {
+          // A direct round trip through the Rust conversion API skips the archive.
+          for r in edits(&src) {
+            source.add_replacement(
+              r.start(),
+              r.end(),
+              r.content().into(),
+              r.name().map(|s| Box::new(BytesStr::from_str_slice(s))),
+              r.enforce(),
+            );
+          }
+          return source.boxed();
+        }
+      };
       for r in replacements {
         let enforce = match r.enforce {
           0 => ReplacementEnforce::Pre,

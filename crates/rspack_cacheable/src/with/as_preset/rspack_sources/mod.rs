@@ -33,7 +33,7 @@ where
   S: Fallible<Error = Error> + Allocator + Writer,
 {
   fn serialize_with(field: &BoxSource, serializer: &mut S) -> Result<Self::Resolver> {
-    let source = to_cacheable(field.as_ref());
+    let source = to_cacheable(field);
     Ok(InnerResolver {
       resolver: source.serialize(serializer)?,
       source,
