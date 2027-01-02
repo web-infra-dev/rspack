@@ -4,6 +4,12 @@ export default defineConfig({
   module: {
     rules: [
       {
+        resourceFragment: '#logical',
+        mimetype: { not: [/^$/] },
+        resourceQuery: { or: [[/^$/]] },
+        use: './loader.mjs?logical',
+      },
+      {
         resourceQuery: /^$/,
         resourceFragment: /^#empty/,
         use: './loader.mjs?empty',

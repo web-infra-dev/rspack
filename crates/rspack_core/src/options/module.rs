@@ -1324,44 +1324,29 @@ impl RuleSetCondition {
   }
 
   #[inline]
-  pub(crate) fn try_match_str_sync(&self, data: &str) -> Option<Result<bool>> {
+  pub(crate) fn try_match_str_sync(&self, data: &str) -> Option<bool> {
     match self {
-      Self::String(s) => Some(Ok(data.starts_with(s))),
-      Self::Regexp(r) => Some(Ok(r.test(data))),
+      Self::String(s) => Some(data.starts_with(s)),
+      Self::Regexp(r) => Some(r.test(data)),
       _ => self.try_match_sync(data.into()),
     }
   }
 
-  pub fn try_match_sync(&self, data: DataRef<'_>) -> Option<Result<bool>> {
+  pub fn try_match_sync(&self, data: DataRef<'_>) -> Option<bool> {
     match self {
-      Self::String(s) => Some(Ok(
-        data
-          .as_str()
-          .map(|data| data.starts_with(s))
-          .unwrap_or_default(),
-      )),
-      Self::Regexp(r) => Some(Ok(
-        data.as_str().map(|data| r.test(data)).unwrap_or_default(),
-      )),
-      Self::Logical(g) => {
-        if !g.can_sync {
-          return None;
-        }
-        g.try_match_sync(data)
-      }
+      Self::String(s) => Some(data.as_str().is_some_and(|data| data.starts_with(s))),
+      Self::Regexp(r) => Some(data.as_str().is_some_and(|data| r.test(data))),
+      Self::Logical(g) => g.try_match_sync(data),
       Self::Array { items, can_sync } => {
         if !can_sync {
           return None;
         }
         for item in items {
-          match item.try_match_sync(data) {
-            Some(Ok(true)) => return Some(Ok(true)),
-            Some(Ok(false)) => {}
-            Some(Err(err)) => return Some(Err(err)),
-            None => return None,
+          if item.try_match_sync(data)? {
+            return Some(true);
           }
         }
-        Some(Ok(false))
+        Some(false)
       }
       Self::Func(_) => None,
     }
@@ -1369,7 +1354,7 @@ impl RuleSetCondition {
 
   pub async fn try_match(&self, data: DataRef<'_>) -> Result<bool> {
     if let Some(result) = self.try_match_sync(data) {
-      return result;
+      return Ok(result);
     }
     self.try_match_async(data).await
   }
@@ -1384,32 +1369,20 @@ impl RuleSetCondition {
     }
   }
 
-  fn match_when_empty_sync(&self) -> Option<Result<bool>> {
+  fn match_when_empty_sync(&self) -> Option<bool> {
     match self {
-      RuleSetCondition::String(s) => Some(Ok(s.is_empty())),
-      RuleSetCondition::Regexp(rspack_regex) => Some(Ok(rspack_regex.test(""))),
-      RuleSetCondition::Logical(logical) => logical.match_when_empty_sync(),
-      RuleSetCondition::Array { items, .. } => {
-        if !items.is_empty() {
-          return Some(Ok(false));
-        }
-        for item in items {
-          match item.match_when_empty_sync() {
-            Some(Ok(true)) => return Some(Ok(true)),
-            Some(Ok(false)) => {}
-            Some(Err(err)) => return Some(Err(err)),
-            None => return None,
-          }
-        }
-        Some(Ok(false))
-      }
-      RuleSetCondition::Func(_) => None,
+      Self::String(s) => Some(s.is_empty()),
+      Self::Regexp(regex) => Some(regex.test("")),
+      Self::Logical(logical) => logical.match_when_empty_sync(),
+      // An absent field never matches an array, even if an item accepts "".
+      Self::Array { .. } => Some(false),
+      Self::Func(_) => None,
     }
   }
 
   async fn match_when_empty(&self) -> Result<bool> {
     if let Some(result) = self.match_when_empty_sync() {
-      return result;
+      return Ok(result);
     }
     self.match_when_empty_async().await
   }
@@ -1421,7 +1394,7 @@ impl RuleSetCondition {
         | RuleSetCondition::Regexp(_)
         | RuleSetCondition::Array { .. } => self
           .match_when_empty_sync()
-          .expect("non-function condition should match synchronously")?,
+          .expect("non-function condition should match synchronously"),
         RuleSetCondition::Logical(logical) => logical.match_when_empty_async().await?,
         RuleSetCondition::Func(func) => func("".into()).await?,
       };
@@ -1447,17 +1420,17 @@ impl RuleSetConditionWithEmpty {
   }
 
   #[inline]
-  pub fn try_match_sync(&self, data: DataRef<'_>) -> Option<Result<bool>> {
+  pub fn try_match_sync(&self, data: DataRef<'_>) -> Option<bool> {
     // Resolved files without a query or fragment pass an empty string.
     if !matches!(data, DataRef::Str("")) || !self.condition.can_sync() {
       return self.condition.try_match_sync(data);
     }
     if let Some(&matched) = self.empty_match_cache.get() {
-      return Some(Ok(matched));
+      return Some(matched);
     }
 
     let result = self.condition.try_match_sync(data);
-    if let Some(Ok(matched)) = result {
+    if let Some(matched) = result {
       // Concurrent first matches can only compute the same result.
       let _ = self.empty_match_cache.set(matched);
     }
@@ -1468,13 +1441,13 @@ impl RuleSetConditionWithEmpty {
     self.condition.try_match(data).await
   }
 
-  pub fn match_when_empty_sync(&self) -> Option<Result<bool>> {
+  pub fn match_when_empty_sync(&self) -> Option<bool> {
     self.condition.match_when_empty_sync()
   }
 
   pub async fn match_when_empty(&self) -> Result<bool> {
     if let Some(result) = self.match_when_empty_sync() {
-      return result;
+      return Ok(result);
     }
     self
       .empty_match_cache
@@ -1533,47 +1506,35 @@ impl RuleSetLogicalConditions {
     }
   }
 
-  fn try_match_sync(&self, data: DataRef<'_>) -> Option<Result<bool>> {
+  fn try_match_sync(&self, data: DataRef<'_>) -> Option<bool> {
     if !self.can_sync {
       return None;
     }
     if let Some(and) = &self.and {
       for item in and {
-        match item.try_match_sync(data) {
-          Some(Ok(true)) => {}
-          Some(Ok(false)) => return Some(Ok(false)),
-          Some(Err(err)) => return Some(Err(err)),
-          None => return None,
+        if !item.try_match_sync(data)? {
+          return Some(false);
         }
       }
     }
     if let Some(or) = &self.or {
       let mut matched = false;
       for item in or {
-        match item.try_match_sync(data) {
-          Some(Ok(true)) => {
-            matched = true;
-            break;
-          }
-          Some(Ok(false)) => {}
-          Some(Err(err)) => return Some(Err(err)),
-          None => return None,
+        if item.try_match_sync(data)? {
+          matched = true;
+          break;
         }
       }
       if !matched {
-        return Some(Ok(false));
+        return Some(false);
       }
     }
     if let Some(not) = &self.not
-      && match not.try_match_sync(data) {
-        Some(Ok(value)) => value,
-        Some(Err(err)) => return Some(Err(err)),
-        None => return None,
-      }
+      && not.try_match_sync(data)?
     {
-      return Some(Ok(false));
+      return Some(false);
     }
-    Some(Ok(true))
+    Some(true)
   }
 
   fn try_match_async<'a>(&'a self, data: DataRef<'a>) -> BoxFuture<'a, Result<bool>> {
@@ -1597,37 +1558,23 @@ impl RuleSetLogicalConditions {
     })
   }
 
-  fn match_when_empty_sync(&self) -> Option<Result<bool>> {
+  fn match_when_empty_sync(&self) -> Option<bool> {
     if !self.can_sync {
       return None;
     }
-    let mut has_condition = false;
-    let mut match_when_empty = true;
-    if let Some(and) = &self.and {
-      has_condition = true;
-      match try_all_sync(and, |i| i.match_when_empty_sync()) {
-        Some(Ok(value)) => match_when_empty &= value,
-        Some(Err(err)) => return Some(Err(err)),
-        None => return None,
-      }
-    }
-    if let Some(or) = &self.or {
-      has_condition = true;
-      match try_any_sync(or, |i| i.match_when_empty_sync()) {
-        Some(Ok(value)) => match_when_empty &= value,
-        Some(Err(err)) => return Some(Err(err)),
-        None => return None,
-      }
-    }
-    if let Some(not) = &self.not {
-      has_condition = true;
-      match not.match_when_empty_sync() {
-        Some(Ok(value)) => match_when_empty &= !value,
-        Some(Err(err)) => return Some(Err(err)),
-        None => return None,
-      }
-    }
-    Some(Ok(has_condition && match_when_empty))
+    let matches = |item: &RuleSetCondition| item.match_when_empty_sync() == Some(true);
+    Some(
+      (self.and.is_some() || self.or.is_some() || self.not.is_some())
+        && self
+          .and
+          .as_ref()
+          .is_none_or(|items| items.iter().all(matches))
+        && self
+          .or
+          .as_ref()
+          .is_none_or(|items| items.iter().any(matches))
+        && self.not.as_ref().is_none_or(|item| !matches(item)),
+    )
   }
 
   fn match_when_empty_async(&self) -> BoxFuture<'_, Result<bool>> {
@@ -1649,36 +1596,6 @@ impl RuleSetLogicalConditions {
       Ok(has_condition && match_when_empty)
     })
   }
-}
-
-fn try_any_sync<T, F, E>(items: &[T], f: F) -> Option<Result<bool, E>>
-where
-  F: Fn(&T) -> Option<Result<bool, E>>,
-{
-  for item in items {
-    match f(item) {
-      Some(Ok(true)) => return Some(Ok(true)),
-      Some(Ok(false)) => {}
-      Some(Err(err)) => return Some(Err(err)),
-      None => return None,
-    }
-  }
-  Some(Ok(false))
-}
-
-fn try_all_sync<T, F, E>(items: &[T], f: F) -> Option<Result<bool, E>>
-where
-  F: Fn(&T) -> Option<Result<bool, E>>,
-{
-  for item in items {
-    match f(item) {
-      Some(Ok(true)) => {}
-      Some(Ok(false)) => return Some(Ok(false)),
-      Some(Err(err)) => return Some(Err(err)),
-      None => return None,
-    }
-  }
-  Some(Ok(true))
 }
 
 pub struct FuncUseCtx {
