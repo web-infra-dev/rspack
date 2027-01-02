@@ -58,7 +58,11 @@ macro_rules! impl_atom_set_converter {
       }
 
       fn from(data: impl Iterator<Item = Result<Self::Item>>) -> Result<Self> {
-        Ok(data.collect::<Result<Vec<_>>>()?.into_iter().collect())
+        let mut set = Self::with_capacity(data.size_hint().0);
+        for atom in data {
+          set.insert(atom?);
+        }
+        Ok(set)
       }
     }
   };
