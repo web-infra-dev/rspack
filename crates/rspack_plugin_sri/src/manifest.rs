@@ -37,8 +37,8 @@ use std::cmp::Ordering;
 
 use rspack_collections::IdentifierMap;
 use rspack_core::{
-  ChunkGroup, ChunkGroupByUkey, ChunkGroupUkey, ChunkUkey, Compilation, DependenciesBlock,
-  ModuleIdentifier, SourceType,
+  ChunkGraph, ChunkGroup, ChunkGroupByUkey, ChunkGroupUkey, ChunkUkey, Compilation,
+  DependenciesBlock, ModuleIdentifier, SourceType,
 };
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -126,7 +126,7 @@ fn digest_batches(
   chunks: &[ChunkUkey],
   edges: &HashMap<ChunkUkey, Vec<ChunkUkey>>,
 ) -> Vec<Vec<ChunkUkey>> {
-  let sccs = strongly_connected_components(chunks, edges);
+  let sccs = ChunkGraph::strongly_connected_components(chunks, edges);
   let mut scc_of = HashMap::default();
   for (index, scc) in sccs.iter().enumerate() {
     for chunk in scc {
@@ -314,7 +314,7 @@ impl ChunkManifest {
       children.dedup();
     }
 
-    let sccs = strongly_connected_components(&chunks, &edges);
+    let sccs = ChunkGraph::strongly_connected_components(&chunks, &edges);
     let mut scc_of = HashMap::default();
     for (index, scc) in sccs.iter().enumerate() {
       for chunk in scc {
@@ -506,89 +506,4 @@ impl ChunkManifest {
       manifest,
     }
   }
-}
-
-/// Tarjan's algorithm, iterative so deep chunk graphs cannot overflow the stack.
-/// Returns the components in reverse topological order: leaves first.
-fn strongly_connected_components(
-  nodes: &[ChunkUkey],
-  edges: &HashMap<ChunkUkey, Vec<ChunkUkey>>,
-) -> Vec<Vec<ChunkUkey>> {
-  struct NodeState {
-    index: usize,
-    low_link: usize,
-    on_stack: bool,
-  }
-
-  let mut states: HashMap<ChunkUkey, NodeState> = HashMap::default();
-  let mut stack = vec![];
-  let mut components = vec![];
-  let mut next_index = 0;
-
-  for root in nodes {
-    if states.contains_key(root) {
-      continue;
-    }
-    // Each frame is a node and the position of the next edge to visit.
-    let mut frames = vec![(*root, 0usize)];
-    while let Some((node, edge_index)) = frames.last_mut() {
-      let node = *node;
-      if *edge_index == 0 && !states.contains_key(&node) {
-        states.insert(
-          node,
-          NodeState {
-            index: next_index,
-            low_link: next_index,
-            on_stack: true,
-          },
-        );
-        next_index += 1;
-        stack.push(node);
-      }
-
-      let children = &edges[&node];
-      if let Some(child) = children.get(*edge_index).copied() {
-        *edge_index += 1;
-        match states.get(&child) {
-          None => frames.push((child, 0)),
-          Some(child_state) if child_state.on_stack => {
-            let child_index = child_state.index;
-            let state = states
-              .get_mut(&node)
-              .expect("visited node should have state");
-            state.low_link = state.low_link.min(child_index);
-          }
-          Some(_) => {}
-        }
-        continue;
-      }
-
-      frames.pop();
-      let (index, low_link) = {
-        let state = &states[&node];
-        (state.index, state.low_link)
-      };
-      if let Some((parent, _)) = frames.last() {
-        let parent_state = states.get_mut(parent).expect("parent should have state");
-        parent_state.low_link = parent_state.low_link.min(low_link);
-      }
-      if low_link == index {
-        let mut component = vec![];
-        loop {
-          let member = stack.pop().expect("component root should be on the stack");
-          states
-            .get_mut(&member)
-            .expect("stacked node should have state")
-            .on_stack = false;
-          component.push(member);
-          if member == node {
-            break;
-          }
-        }
-        components.push(component);
-      }
-    }
-  }
-
-  components
 }

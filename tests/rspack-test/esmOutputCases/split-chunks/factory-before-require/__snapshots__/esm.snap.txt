@@ -1,0 +1,13 @@
+```mjs title=main.mjs
+
+export { result } from "./reader.mjs";
+export { provided, value } from "./provider.mjs";
+
+```
+
+```mjs title=reversed.mjs
+
+export { provided, value } from "./provider.mjs";
+export { result } from "./reader.mjs";
+
+```
