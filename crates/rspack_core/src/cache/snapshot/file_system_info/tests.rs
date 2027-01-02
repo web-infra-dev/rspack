@@ -352,7 +352,58 @@ mod stable_iterables_identity {
 
 // webpack: "path classification cache" (L502).
 mod path_classification_cache {
-  use super::*;
+  use super::{
+    PathClassification::{Immutable, Managed, Unmanaged},
+    *,
+  };
+
+  const DEFAULT_MANAGED: &str = r"[\\/]node_modules[\\/][^.]";
+
+  fn classifier(managed_paths: Vec<PathMatcher>) -> impl Fn(&str) -> PathClassification {
+    let options = SnapshotOptions {
+      managed_paths,
+      ..options()
+    };
+    let (info, _) = fs_info_with_options(create_fs(), options);
+    move |path| info.check_managed(&InternedPath::from(path))
+  }
+
+  #[test]
+  fn default_managed_paths_respect_boundaries_and_overrides() {
+    let re = RspackRegex::new(DEFAULT_MANAGED).expect("managed regexp");
+    let classify = classifier(vec![PathMatcher::Regexp(re.clone())]);
+    for path in [
+      "node_modules/pkg",
+      "/my_node_modules/pkg",
+      "/node_modules_extra/pkg",
+      "/node_modules/",
+      "/node_modules/.cache",
+      "/node_modules/pkg",
+      r"C:\node_modules\pkg",
+      r"C:\node_modules\.pnpm\pkg/node_modules/中文",
+      "/my_node_modules/node_modules/@scope/pkg",
+      "/node_modules//pkg",
+      "/node_modules/\n",
+    ] {
+      assert_eq!(matches!(classify(path), Managed), re.test(path), "{path:?}");
+    }
+    let excluded = classify("/path/node_modules/@foo/package1/index.js");
+    assert!(matches!(excluded, Unmanaged));
+    let cached = classify("/path/cache/node_modules/pkg");
+    assert!(matches!(cached, Immutable));
+  }
+
+  #[test]
+  fn managed_paths_preserve_regexp_flags_and_additional_rules() {
+    let managed = |flags| {
+      PathMatcher::Regexp(RspackRegex::with_flags(DEFAULT_MANAGED, flags).expect("managed regexp"))
+    };
+    let classify = classifier(vec![managed("i")]);
+    assert!(matches!(classify("/NODE_MODULES/pkg"), Managed));
+
+    let classify = classifier(vec![managed(""), PathMatcher::String("/vendor/".into())]);
+    assert!(matches!(classify("/vendor/pkg"), Managed));
+  }
 
   #[tokio::test]
   #[should_panic(expected = "not yet implemented: webpack L574-L586:")]

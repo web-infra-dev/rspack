@@ -1830,8 +1830,8 @@ impl Module for ConcatenatedModule {
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
 
-  fn name_for_condition(&self) -> Option<Box<str>> {
-    self.root_module_ctxt.name_for_condition.clone()
+  fn name_for_condition(&self) -> Option<&str> {
+    self.root_module_ctxt.name_for_condition.as_deref()
   }
 
   fn lib_ident(&self, _options: LibIdentOptions) -> Option<Cow<'_, str>> {
@@ -2478,7 +2478,7 @@ impl ConcatenatedModule {
     let FinalBindingResult {
       binding,
       interop,
-      needed_namespace_object,
+      needs_namespace_object,
     } = final_binding_result;
 
     let (name, ids, is_property_access) = match &binding {
@@ -2544,7 +2544,7 @@ impl ConcatenatedModule {
       name: reference,
       info_id: binding_info_id,
       interop,
-      needed_namespace_object,
+      needs_namespace_object,
     }
   }
 
@@ -2582,7 +2582,7 @@ impl ConcatenatedModule {
 
     match target {
       ConcatenationBindingTarget::InteropNamespace(kind) => {
-        let needed_namespace_object = info.try_as_concatenated().map(|info| info.module);
+        let needs_namespace_object = matches!(info, ModuleInfo::Concatenated(_));
         let (raw_name, usage) = if is_deferred {
           (
             info.get_deferred_namespace_object_name(),
@@ -2607,7 +2607,7 @@ impl ConcatenatedModule {
             ids: export_name.into_owned().into(),
           }),
           interop: Some(usage),
-          needed_namespace_object,
+          needs_namespace_object,
         }
       }
       ConcatenationBindingTarget::InteropDefault => {
@@ -2652,7 +2652,7 @@ impl ConcatenatedModule {
             info_id,
           }),
           interop: Some(InteropUsage::DefaultAccess),
-          needed_namespace_object: None,
+          needs_namespace_object: false,
         }
       }
       ConcatenationBindingTarget::EsModule(ids) => {
@@ -2679,7 +2679,7 @@ impl ConcatenatedModule {
             ids: export_name.into_owned().into(),
             info_id: info.module,
           }),
-          needed_namespace_object: Some(info.module),
+          needs_namespace_object: true,
           interop: None,
         },
         ModuleInfo::External(info) => {
@@ -2694,7 +2694,7 @@ impl ConcatenatedModule {
                 info_id: info.module,
               }),
               interop: Some(InteropUsage::DeferredNamespace),
-              needed_namespace_object: None,
+              needs_namespace_object: false,
             };
           }
           FinalBindingResult::from_binding(Binding::Raw(RawBinding {
@@ -2885,7 +2885,7 @@ enum InteropUsage {
 struct FinalBindingResult {
   binding: Binding,
   interop: Option<InteropUsage>,
-  needed_namespace_object: Option<ModuleIdentifier>,
+  needs_namespace_object: bool,
 }
 
 impl FinalBindingResult {
@@ -2893,7 +2893,7 @@ impl FinalBindingResult {
     Self {
       binding,
       interop: None,
-      needed_namespace_object: None,
+      needs_namespace_object: false,
     }
   }
 
@@ -2912,7 +2912,7 @@ struct FinalNameResult {
   name: CompactString,
   info_id: Identifier,
   interop: Option<InteropUsage>,
-  needed_namespace_object: Option<ModuleIdentifier>,
+  needs_namespace_object: bool,
 }
 
 impl FinalNameResult {
@@ -2933,10 +2933,8 @@ impl FinalNameResult {
         InteropUsage::DeferredNamespace => info.set_deferred_namespace_object_used(true),
       }
     }
-    if let Some(value) = self.needed_namespace_object
-      && needed_namespace_objects.insert(value)
-    {
-      needed_namespace_objects_queue.push_back(value);
+    if self.needs_namespace_object && needed_namespace_objects.insert(self.info_id) {
+      needed_namespace_objects_queue.push_back(self.info_id);
     }
   }
 }

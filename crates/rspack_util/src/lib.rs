@@ -108,18 +108,12 @@ pub fn json_stringify_str_array(values: &[impl AsRef<str>]) -> String {
 /// as a JS number literal (no leading zeros except "0" itself, and within
 /// `u32::MAX`).
 pub fn numeric_id_value(s: &str) -> Option<u32> {
-  if s.is_empty() {
+  let first = *s.as_bytes().first()?;
+  // Parsing accepts a leading plus sign and leading zeros, but module and chunk IDs do not.
+  if !first.is_ascii_digit() || (first == b'0' && s.len() > 1) {
     return None;
   }
-  let bytes = s.as_bytes();
-  // Reject leading zeros (e.g. "01") but allow "0"
-  if bytes.len() > 1 && bytes[0] == b'0' {
-    return None;
-  }
-  if !bytes.iter().all(|b| b.is_ascii_digit()) {
-    return None;
-  }
-  s.parse::<u32>().ok()
+  s.parse().ok()
 }
 
 static QUOTE_META_REG: LazyLock<Regex> = LazyLock::new(|| {
@@ -141,6 +135,7 @@ mod tests {
     assert_eq!(numeric_id_value("0"), Some(0));
     assert_eq!(numeric_id_value("903"), Some(903));
     assert_eq!(numeric_id_value("01"), None);
+    assert_eq!(numeric_id_value("+1"), None);
     assert_eq!(numeric_id_value("1a"), None);
     assert_eq!(numeric_id_value("main"), None);
     assert_eq!(numeric_id_value("4294967295"), Some(u32::MAX));

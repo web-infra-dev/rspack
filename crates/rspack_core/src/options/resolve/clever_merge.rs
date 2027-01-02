@@ -443,15 +443,31 @@ fn _merge_resolve(mut first: Resolve, mut second: Resolve) -> Resolve {
   }
 }
 
-fn normalize_string_array(a: Vec<String>, b: Vec<String>) -> Vec<String> {
-  b.into_iter().fold(vec![], |mut acc, item| {
-    if item.eq("...") {
-      acc.extend(a.iter().cloned());
+fn normalize_string_array(a: Vec<String>, mut b: Vec<String>) -> Vec<String> {
+  if a.is_empty() {
+    b.retain(|item| item != "...");
+    return b;
+  }
+  let Some(last) = b.iter().rposition(|item| item == "...") else {
+    return b;
+  };
+  if b.len() == 1 {
+    return a;
+  }
+
+  // Earlier placeholders need copies, but the last one can take ownership.
+  let mut result = Vec::with_capacity(b.len() - 1 + a.len());
+  let mut items = b.into_iter();
+  for item in items.by_ref().take(last) {
+    if item == "..." {
+      result.extend(a.iter().cloned());
     } else {
-      acc.push(item);
+      result.push(item);
     }
-    acc
-  })
+  }
+  result.extend(a);
+  result.extend(items.skip(1));
+  result
 }
 
 fn extend_alias(a: Alias, b: Alias) -> Alias {

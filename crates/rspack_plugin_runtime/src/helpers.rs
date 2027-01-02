@@ -1,4 +1,4 @@
-use std::sync::LazyLock;
+use std::{fmt::Write, sync::LazyLock};
 
 use itertools::Itertools;
 use regex::Regex;
@@ -227,7 +227,8 @@ pub fn generate_entry_startup(
   passive: bool,
   runtime_template: &RuntimeCodeTemplate,
 ) -> BoxSource {
-  let mut module_id_exprs = vec![];
+  let exec = runtime_template.render_runtime_variable(&RuntimeVariable::StartupExec);
+  let mut module_ids_code = String::new();
   let mut chunks_ids = ChunkIdSet::default();
   let module_graph = compilation.get_module_graph();
   for (module, entry) in entries {
@@ -243,7 +244,10 @@ pub fn generate_entry_startup(
       })
     {
       let module_id_expr = rspack_util::json_stringify(module_id);
-      module_id_exprs.push(module_id_expr);
+      if !module_ids_code.is_empty() {
+        module_ids_code.push_str(", ");
+      }
+      write!(module_ids_code, "{exec}({module_id_expr})").expect("infallible write to String");
     } else {
       continue;
     }
@@ -275,62 +279,52 @@ pub fn generate_entry_startup(
     }
   }
 
-  let mut source = String::default();
-  source.push_str(&format!(
-    "var {} = function(moduleId) {{ return {}({} = moduleId) }}\n",
-    runtime_template.render_runtime_variable(&RuntimeVariable::StartupExec),
+  let mut source = format!(
+    "var {exec} = function(moduleId) {{ return {}({} = moduleId) }}\n",
     runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE),
     runtime_template.render_runtime_globals(&RuntimeGlobals::ENTRY_MODULE_ID)
-  ));
+  );
 
   let exports_name = runtime_template.render_runtime_variable(&RuntimeVariable::Exports);
-
-  let module_ids_code = &module_id_exprs
-    .iter()
-    .map(|module_id_expr| {
-      format!(
-        "{}({module_id_expr})",
-        runtime_template.render_runtime_variable(&RuntimeVariable::StartupExec)
-      )
-    })
-    .collect::<Vec<_>>()
-    .join(", ");
   if chunks_ids.is_empty() {
     if !module_ids_code.is_empty() {
       if passive {
-        source.push_str(&format!("var {exports_name} = ("));
-        source.push_str(module_ids_code);
-        source.push_str(");\n");
+        writeln!(source, "var {exports_name} = ({module_ids_code});")
+          .expect("infallible write to String");
       } else {
         // Ensure STARTUP_ENTRYPOINT wrappers run even without dependent chunks (e.g. async startup).
-        source.push_str(&format!(
-          "var {exports_name} = {}(0, [], function() {{\n        return {};\n      }});\n",
+        writeln!(
+          source,
+          "var {exports_name} = {}(0, [], function() {{\n        return {module_ids_code};\n      }});",
           runtime_template.render_runtime_globals(&RuntimeGlobals::STARTUP_ENTRYPOINT),
-          module_ids_code
-        ));
+        )
+        .expect("infallible write to String");
       }
     }
   } else {
     if !passive {
-      source.push_str(&format!("var {exports_name} = "));
+      write!(source, "var {exports_name} = ").expect("infallible write to String");
     }
-    source.push_str(&format!(
+    writeln!(
+      source,
       "{}(0, {}, function() {{
-        return {};
-      }});\n",
+        return {module_ids_code};
+      }});",
       if passive {
         runtime_template.render_runtime_globals(&RuntimeGlobals::ON_CHUNKS_LOADED)
       } else {
         runtime_template.render_runtime_globals(&RuntimeGlobals::STARTUP_ENTRYPOINT)
       },
       stringify_chunks_to_array(&chunks_ids),
-      module_ids_code
-    ));
+    )
+    .expect("infallible write to String");
     if passive {
-      source.push_str(&format!(
-        "var {exports_name} = {}();\n",
+      writeln!(
+        source,
+        "var {exports_name} = {}();",
         runtime_template.render_runtime_globals(&RuntimeGlobals::ON_CHUNKS_LOADED)
-      ));
+      )
+      .expect("infallible write to String");
     }
   }
 

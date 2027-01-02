@@ -19,12 +19,12 @@ it("should include runtime condition check code", () => {
 	);
 	expect(source).toMatch(/class Test extends [^\n]+\) : class \{\}\)/);
 	if (source.includes("__rspack_context.j")) {
-		expect(source).toContain(`"a-runtime" == __rspack_context.j`)
-		expect(source).toContain(`"b-runtime" == __rspack_context.j`);
+		expect(source).toContain(`"a-runtime" === __rspack_context.j`)
+		expect(source).toContain(`"b-runtime" === __rspack_context.j`);
 		expect(source).toContain(`/^[ab]x\\-name$/.test(__rspack_context.j)`);
 	} else {
-		expect(source).toContain(`"a-runtime" == __webpack_require__.j`)
-		expect(source).toContain(`"b-runtime" == __webpack_require__.j`);
+		expect(source).toContain(`"a-runtime" === __webpack_require__.j`)
+		expect(source).toContain(`"b-runtime" === __webpack_require__.j`);
 		expect(source).toContain(`/^[ab]x\\-name$/.test(__webpack_require__.j)`);
 	}
 })

@@ -202,14 +202,20 @@ struct CachedMetadata {
   size_hint: Option<std::num::NonZeroU32>,
 }
 
+enum CachedNodeModules {
+  // A strong reference would create a cycle through the child's parent.
+  Directory(Weak<CachedPathImpl>),
+  NotDirectory(std::sync::OnceLock<InternedPath>),
+  Missing(std::sync::OnceLock<InternedPath>),
+}
+
 pub struct CachedPathImpl {
   hash: u64,
   path: Box<Utf8Path>,
   parent: Option<CachedPath>,
   meta: OnceLock<Option<CachedMetadata>>,
   canonicalized: OnceLock<Option<Utf8PathBuf>>,
-  // Weak breaks the parent <-> node_modules Arc reference cycle while Cache owns the entry.
-  node_modules: OnceLock<Option<Weak<CachedPathImpl>>>,
+  node_modules: std::sync::OnceLock<CachedNodeModules>,
   package_json: OnceLock<Option<Arc<PackageJson>>>,
   /// Memoized `<self.path>/package.json` `InternedPath` for the
   /// `missing_dependencies` push that fires on every `package_json` cache-hit
@@ -234,7 +240,7 @@ impl CachedPathImpl {
       parent,
       meta: OnceLock::new(),
       canonicalized: OnceLock::new(),
-      node_modules: OnceLock::new(),
+      node_modules: std::sync::OnceLock::new(),
       package_json: OnceLock::new(),
       package_json_dep_path: std::sync::OnceLock::new(),
     }
@@ -385,41 +391,48 @@ impl CachedPathImpl {
   }
 
   pub async fn cached_node_modules(&self, cache: &Cache, ctx: &mut Ctx) -> Option<CachedPath> {
-    let nm = if let Some(nm) = self.node_modules.get() {
-      nm
-    } else {
-      let mut initialized = false;
-      let mut resolved = None;
-      let nm = self
-        .node_modules
-        .get_or_init(|| async {
-          initialized = true;
-          let dir = self.module_directory("node_modules", cache, ctx).await;
-          let weak = dir.as_ref().map(|p| Arc::downgrade(&p.0));
-          resolved = dir;
-          weak
-        })
-        .await;
-      if initialized {
-        return resolved;
-      }
-      nm
-    };
-
-    match nm {
-      Some(weak) => match weak.upgrade() {
+    match self.node_modules.get() {
+      Some(CachedNodeModules::Directory(weak)) => match weak.upgrade() {
         Some(arc) => Some(CachedPath(arc)),
         None => self.module_directory("node_modules", cache, ctx).await,
       },
-      None => {
-        // Replay ctx tracking from the cold path: module_directory -> is_dir calls
-        // ctx.add_missing_dependency when node_modules doesn't exist on disk.
+      Some(CachedNodeModules::Missing(dep_path)) => {
         if ctx.missing_dependencies.is_some() {
-          ctx.add_missing_dependency(self.path.join_child("node_modules"));
+          let path = dep_path.get_or_init(|| self.path.join_child("node_modules").into());
+          ctx.add_missing_dependency(path);
         }
         None
       }
+      Some(CachedNodeModules::NotDirectory(dep_path)) => {
+        if ctx.file_dependencies.is_some() {
+          let path = dep_path.get_or_init(|| self.path.join_child("node_modules").into());
+          ctx.add_file_dependency(path);
+        }
+        None
+      }
+      None => self.lookup_node_modules(cache, ctx).await,
     }
+  }
+
+  async fn lookup_node_modules(&self, cache: &Cache, ctx: &mut Ctx) -> Option<CachedPath> {
+    // The child path already serializes metadata reads, including concurrent misses.
+    let child = cache.value(&self.path.join_child("node_modules"));
+    let (entry, dir) = match child.meta(cache.fs.as_ref()).await {
+      Some(meta) if meta.is_dir => (
+        CachedNodeModules::Directory(Arc::downgrade(&child.0)),
+        Some(child),
+      ),
+      Some(_) => {
+        ctx.add_file_dependency(child.as_ref());
+        (CachedNodeModules::NotDirectory(Default::default()), None)
+      }
+      None => {
+        ctx.add_missing_dependency(child.as_ref());
+        (CachedNodeModules::Missing(Default::default()), None)
+      }
+    };
+    let _ = self.node_modules.set(entry);
+    dir
   }
 }
 

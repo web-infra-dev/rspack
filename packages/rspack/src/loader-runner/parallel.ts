@@ -140,7 +140,7 @@ export function warnWorkerCompilerOptionsFallback(
 
 export function readAdditionalData(state: JsLoaderRunState): unknown {
   if (!isNil(state.additionalData)) return state.additionalData;
-  if (!isWasmBinding() && state.additionalDataSerialized) {
+  if (state.additionalDataSerialized && !isWasmBinding()) {
     return getV8().deserialize(state.additionalDataSerialized);
   }
   return undefined;

@@ -20,6 +20,9 @@ export default defineConfig({
     definePlugin({
       apply(compiler) {
         compiler.hooks.done.tap('DonePlugin', (stats) => {
+          expect([...stats.compilation.contextDependencies]).toContain(
+            path.join(compiler.context, 'public'),
+          );
           for (const dir of stats.compilation.contextDependencies) {
             expect(dir).toBe(path.normalize(dir));
           }

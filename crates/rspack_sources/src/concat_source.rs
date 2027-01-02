@@ -485,43 +485,37 @@ fn optimize(children: &mut Vec<BoxSource>) -> Vec<BoxSource> {
   }
 
   let mut new_children = Vec::with_capacity(original_children.len());
-  let mut current_raw_sources = Vec::with_capacity(original_children.len());
-
-  for child in original_children {
-    if child.as_ref().as_any().is::<RawStringSource>() {
-      current_raw_sources.push(child);
-    } else {
-      // Flush any pending raw sources before adding the non-raw source
-      merge_raw_sources(&mut current_raw_sources, &mut new_children);
+  let mut children = original_children.into_iter();
+  while let Some(child) = children.next() {
+    if !child.as_ref().as_any().is::<RawStringSource>() {
       new_children.push(child);
+      continue;
     }
-  }
-
-  // Flush any remaining pending raw sources
-  merge_raw_sources(&mut current_raw_sources, &mut new_children);
-
-  new_children
-}
-
-/// Helper function to merge and flush pending raw sources.
-fn merge_raw_sources(raw_sources: &mut Vec<BoxSource>, new_children: &mut Vec<BoxSource>) {
-  match raw_sources.len() {
-    0 => {} // Nothing to flush
-    1 => {
-      // Single source - move it directly
-      new_children.push(raw_sources.pop().unwrap());
-    }
-    _ => {
-      // Multiple sources - merge them
-      let capacity = raw_sources.iter().map(|s| s.size()).sum();
-      let mut merged_content = String::with_capacity(capacity);
-      for source in raw_sources.drain(..) {
-        merged_content.push_str(source.source().into_string_lossy().as_ref());
+    let count = children
+      .as_slice()
+      .iter()
+      .take_while(|c| c.as_ref().as_any().is::<RawStringSource>())
+      .count();
+    if count == 0 {
+      new_children.push(child);
+    } else {
+      let capacity = child.size()
+        + children.as_slice()[..count]
+          .iter()
+          .map(|s| s.size())
+          .sum::<usize>();
+      let mut merged = String::with_capacity(capacity);
+      for source in std::iter::once(child).chain(children.by_ref().take(count)) {
+        source.rope(&mut |s| merged.push_str(s));
       }
-      let merged_source = RawStringSource::from(merged_content);
-      new_children.push(merged_source.boxed());
+      new_children.push(RawStringSource::from(merged).boxed());
+    }
+    // The first child after the run was already checked by take_while.
+    if let Some(next) = children.next() {
+      new_children.push(next);
     }
   }
+  new_children
 }
 
 #[cfg(test)]

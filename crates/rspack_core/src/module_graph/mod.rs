@@ -7,14 +7,13 @@ use internal::try_get_module_graph_module_mut_by_identifier;
 use rayon::prelude::*;
 use rspack_collections::{IdentifierHasher, IdentifierMap};
 use rspack_error::Result;
-use rspack_intern::Atom;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet};
 
 use crate::{
   AsyncDependenciesBlock, AsyncDependenciesBlockId, AsyncDependenciesBlockIdMap,
   AsyncDependenciesBlockIndex, AsyncDependenciesBlockRef, AsyncModulesArtifact, Compilation,
   DependenciesBlock, Dependency, ExportInfo, ImportedByDeferModulesArtifact,
-  ModuleGraphCacheArtifact, RuntimeSpec, SideEffectsStateArtifact, UsedNameItem,
+  ModuleGraphCacheArtifact, RuntimeSpec, SideEffectsStateArtifact, UsedNameItem, UsedNamePath,
 };
 mod concatenation_bailout;
 pub use concatenation_bailout::*;
@@ -38,7 +37,7 @@ pub type BuildDependency = (
 /// https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/ModuleGraph.js#L742-L748
 #[derive(Debug, Clone)]
 pub struct DependencyExtraMeta {
-  pub ids: Vec<Atom>,
+  pub ids: UsedNamePath,
   pub explanation: Option<&'static str>,
 }
 

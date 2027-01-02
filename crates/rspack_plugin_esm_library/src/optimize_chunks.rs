@@ -930,7 +930,7 @@ pub(crate) fn assign_dyn_import_chunk_short_names(compilation: &mut Compilation)
     else {
       continue;
     };
-    let Some(base_name) = short_name_from_identifier(module_path.as_ref()) else {
+    let Some(base_name) = short_name_from_identifier(module_path) else {
       continue;
     };
     if let Some(&idx) = name_index_map.get(&base_name) {

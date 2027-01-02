@@ -1346,8 +1346,8 @@ impl Compilation {
   pub fn get_dependency_template(
     &self,
     template_type: DependencyTemplateType,
-  ) -> Option<Arc<dyn DependencyTemplate>> {
-    self.dependency_templates.get(&template_type).cloned()
+  ) -> Option<&Arc<dyn DependencyTemplate>> {
+    self.dependency_templates.get(&template_type)
   }
 }
 

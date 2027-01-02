@@ -51,6 +51,43 @@ pub fn escape_json(input: &str) -> Cow<'_, str> {
   ret.push_str(unsafe { input.get_unchecked(last..) });
   Cow::Owned(ret)
 }
+
+pub fn generate_json_parse(
+  declaration: &str,
+  name: &str,
+  assignment: &str,
+  json_str: &str,
+) -> String {
+  let prefix = "/*#__PURE__*/JSON.parse('";
+  let suffix = "')";
+  let bytes = json_str.as_bytes();
+
+  let escapes =
+    memchr::memchr_iter(b'\\', bytes).count() + memchr::memchr_iter(b'\'', bytes).count();
+
+  let mut content = String::with_capacity(
+    declaration.len()
+      + name.len()
+      + assignment.len()
+      + prefix.len()
+      + json_str.len()
+      + escapes
+      + suffix.len(),
+  );
+
+  content.extend([declaration, name, assignment, prefix]);
+
+  let mut start = 0;
+  for pos in memchr::memchr2_iter(b'\\', b'\'', bytes) {
+    content.push_str(&json_str[start..pos]);
+    content.push('\\');
+    start = pos;
+  }
+  content.push_str(&json_str[start..]);
+  content.push_str(suffix);
+  content
+}
+
 mod test {
   #[test]
   fn test_escape_json() {
