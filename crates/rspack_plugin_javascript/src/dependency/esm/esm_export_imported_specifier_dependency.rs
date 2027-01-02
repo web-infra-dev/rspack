@@ -9,7 +9,7 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsOption, AsPreset},
 };
-use rspack_collections::{IdentifierMap, IdentifierSet, SsoHashSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, ChunkGraph, ConditionalInitFragment, ConnectionState, Dependency,
   DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
@@ -33,7 +33,7 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_intern::IndexAtomSet;
+use rspack_intern::{AtomMap, IndexAtomSet};
 use rspack_util::{concat_string, json_stringify};
 use rustc_hash::{FxHashSet as HashSet, FxHasher};
 
@@ -510,11 +510,7 @@ impl ESMExportImportedSpecifierDependency {
       None => module_graph_cache.cached_determine_export_assignments(parent, compute),
     };
     Some(PreviousStarExports {
-      names_len: if index == 0 {
-        0
-      } else {
-        assignments.boundaries[index - 1]
-      },
+      names_len: assignments.boundaries[..index].last().copied().unwrap_or(0),
       assignments,
       dependencies: &dependencies[..index],
     })
@@ -1622,56 +1618,97 @@ impl From<Option<UsedName>> for ValueKey {
 
 impl AsContextDependency for ESMExportImportedSpecifierDependency {}
 
-// Collect the modules that can re-export this barrel, including indirect
-// paths. All names in one assignment pass share the same module graph.
-fn reexporters(graph: &ModuleGraph, parent: ModuleIdentifier) -> IdentifierSet {
-  let mut seen = IdentifierSet::default();
-  let mut pending = vec![parent];
-  while let Some(id) = pending.pop() {
-    for edge in graph.get_incoming_connections(&id) {
-      if let Some(from) = edge.original_module_identifier
-        && matches!(
-          graph
-            .dependency_by_id(&edge.dependency_id)
-            .dependency_type(),
-          DependencyType::EsmExportImportedSpecifier
-        )
-        && seen.insert(from)
-      {
-        pending.push(from);
-      }
+// Star discovery and the look-ahead below must agree on which declarations
+// can provide a binding. A live ESM chain can return to this name, whereas
+// a CommonJS assignment can copy a value from a partially initialized module.
+fn star_candidates<'a>(
+  graph: &'a ModuleGraph,
+  artifact: &'a ExportsInfoArtifact,
+  parent: ModuleIdentifier,
+  source: ModuleIdentifier,
+) -> impl Iterator<Item = (&'a Atom, bool)> {
+  let exports = artifact.get_exports_info_data(&source);
+  exports.exports().values().filter_map(move |info| {
+    let name = info.name()?;
+    if name == "default" || !matches!(info.provided(), Some(ExportProvided::Provided)) {
+      return None;
     }
-  }
-  seen
+    let esm = |t: &ResolvedExportInfoTarget| {
+      matches!(
+        graph.dependency_by_id(&t.dependency).dependency_type(),
+        DependencyType::EsmExportImportedSpecifier
+      )
+    };
+    let returns = |t: &ResolvedExportInfoTarget| {
+      t.module == parent && matches!(t.export.as_deref(), Some([id]) if id == name)
+    };
+    let circular = source == parent
+      || info.is_reexport()
+        && match get_target(info, graph, artifact, &|t| esm(t) && !returns(t)) {
+          Some(GetTargetResult::Circular) => true,
+          Some(GetTargetResult::Target(t)) => esm(&t) && returns(&t),
+          None => false,
+        };
+    Some((name, circular))
+  })
 }
 
-fn is_circular_star_target(
+// A batch reads one snapshot. Before switching providers, follow the first
+// eligible choices in that snapshot, including any simultaneous switches.
+fn would_return_to_parent(
   graph: &ModuleGraph,
   artifact: &ExportsInfoArtifact,
   parent: ModuleIdentifier,
-  info: &ExportInfoData,
   name: &Atom,
+  mut source: ModuleIdentifier,
+  choices: &mut IdentifierMap<AtomMap<ModuleIdentifier>>,
 ) -> bool {
-  if !info.is_reexport() {
-    return false;
-  }
-  // Only ESM forwarding preserves a binding. A CommonJS require can copy
-  // a value from a partially initialized module, even in a dependency cycle.
-  let is_esm = |t: &ResolvedExportInfoTarget| {
-    matches!(
-      graph.dependency_by_id(&t.dependency).dependency_type(),
-      DependencyType::EsmExportImportedSpecifier
-    )
-  };
-  let returns_to_parent = |t: &ResolvedExportInfoTarget| {
-    t.module == parent && matches!(t.export.as_deref(), Some([id]) if id == name)
-  };
-  match get_target(info, graph, artifact, &|t| {
-    is_esm(t) && !returns_to_parent(t)
-  }) {
-    Some(GetTargetResult::Circular) => true,
-    Some(GetTargetResult::Target(t)) => is_esm(&t) && returns_to_parent(&t),
-    None => false,
+  let mut binding = name.clone();
+  let mut seen = SsoHashSet::new();
+  loop {
+    if source == parent && &binding == name {
+      return true;
+    }
+    let info = artifact
+      .get_exports_info_data(&source)
+      .get_read_only_export_info(&binding);
+    if !info.is_reexport() || !seen.insert(info.id()) {
+      return false;
+    }
+    // Inspect one edge so a star can use this round's choice instead of the
+    // previous one. Named exports follow their exact target, including aliases.
+    let Some(GetTargetResult::Target(t)) = get_target(info, graph, artifact, &|_| false) else {
+      return false;
+    };
+    let (Some(dep), Some([id])) = (
+      graph
+        .dependency_by_id(&t.dependency)
+        .downcast_ref::<ESMExportImportedSpecifierDependency>(),
+      t.export.as_deref(),
+    ) else {
+      return false;
+    };
+    source = t.module;
+    binding = id.clone();
+    if dep.star_export_index.is_some_and(|i| i > 0)
+      && let Some((barrel, stars)) = dep.all_star_exports(graph)
+    {
+      let first = choices.entry(barrel).or_insert_with(|| {
+        let mut first = AtomMap::default();
+        for module in stars
+          .iter()
+          .filter_map(|d| graph.module_identifier_by_dependency_id(d))
+        {
+          for (key, circular) in star_candidates(graph, artifact, barrel, *module) {
+            if !circular {
+              first.entry(key.clone()).or_insert(*module);
+            }
+          }
+        }
+        first
+      });
+      source = first.get(id).copied().unwrap_or(t.module);
+    }
   }
 }
 
@@ -1700,59 +1737,53 @@ fn determine_export_assignments(
   let mut dependency_indices = Vec::with_capacity(dependencies.len());
 
   let mut redirects = rustc_hash::FxHashMap::default();
-  let incoming = OnceCell::new();
+  let mut pending = IdentifierMap::default();
   let parent_exports = exports_info_artifact.get_exports_info_data(&parent);
   for (index, dependency) in dependencies.iter().enumerate() {
     if let Some(module_identifier) = module_graph.module_identifier_by_dependency_id(dependency) {
-      let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
-
-      for export_info in exports_info.exports().values() {
-        // SAFETY: This is safe because a real export can't export empty string
-        let export_info_name = export_info.name().expect("export name is empty");
-        if matches!(export_info.provided(), Some(ExportProvided::Provided))
-          && export_info_name != "default"
-        {
-          let first = names.insert(export_info_name.clone());
-          if !first && !matches!(redirects.get(export_info_name), Some(None)) {
-            // Two barrels can simultaneously switch from established sources
-            // to each other while reading the same export discovery snapshot.
-            // Only break ties between actual providers of this exact name.
-            let Some(current) = parent_exports.named_exports(export_info_name) else {
-              continue;
-            };
-            if current.target().len() != 1 || !current.target().contains_key(&Some(*dependency)) {
-              continue;
-            }
-            let position = names
-              .get_index_of(export_info_name)
-              .expect("duplicate name");
-            let first_index = dependency_indices.partition_point(|&end| end <= position);
-            let Some(source) =
-              module_graph.module_identifier_by_dependency_id(&dependencies[first_index])
-            else {
-              continue;
-            };
-            if !incoming
-              .get_or_init(|| reexporters(module_graph, parent))
-              .contains(source)
-            {
-              continue;
-            }
+      for (name, circular) in star_candidates(
+        module_graph,
+        exports_info_artifact,
+        parent,
+        *module_identifier,
+      ) {
+        let first = names.insert(name.clone());
+        if first || circular {
+          if first && circular {
+            redirects.insert(name.clone(), None);
           }
-          if is_circular_star_target(
+          continue;
+        }
+        if !matches!(redirects.get(name), Some(None)) {
+          // An established provider wins only if taking the earlier star
+          // would send this same binding back to the parent.
+          let Some(current) = parent_exports.named_exports(name) else {
+            continue;
+          };
+          if current.target().len() != 1 || !current.target().contains_key(&Some(*dependency)) {
+            continue;
+          }
+          let preferred = redirects.get(name).copied().flatten().unwrap_or_else(|| {
+            let position = names.get_index_of(name).expect("duplicate name");
+            dependency_indices.partition_point(|&end| end <= position)
+          });
+          let Some(source) =
+            module_graph.module_identifier_by_dependency_id(&dependencies[preferred])
+          else {
+            continue;
+          };
+          if !would_return_to_parent(
             module_graph,
             exports_info_artifact,
             parent,
-            export_info,
-            export_info_name,
+            name,
+            *source,
+            &mut pending,
           ) {
-            if first {
-              redirects.insert(export_info_name.clone(), None);
-            }
-          } else if !first {
-            redirects.insert(export_info_name.clone(), Some(index));
+            continue;
           }
         }
+        redirects.insert(name.clone(), Some(index));
       }
     }
     dependency_indices.push(names.len());
