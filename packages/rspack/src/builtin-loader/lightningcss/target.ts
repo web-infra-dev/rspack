@@ -1,5 +1,8 @@
 import type binding from '@rspack/binding';
-import { encodeVersion } from '../../util/targetsVersion';
+import {
+  encodeVersion,
+  sharesVersionsWithAndroid,
+} from '../../util/targetsVersion';
 import type { Targets } from './index';
 
 export function encodeTargets(
@@ -32,6 +35,14 @@ export function defaultTargetsFromRspackTargets(
     const name = remap || k;
     const version = encodeVersion(v);
     if (version === null) continue;
+    const previous = result[name];
+    if (
+      previous !== undefined &&
+      sharesVersionsWithAndroid(name) &&
+      previous <= version
+    ) {
+      continue;
+    }
     result[name] = version;
   }
   return result;

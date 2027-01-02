@@ -1,4 +1,8 @@
 import type { GetLoaderOptions } from '../../config/adapterRuleUse';
+import {
+  encodeVersion,
+  sharesVersionsWithAndroid,
+} from '../../util/targetsVersion';
 import { resolveCollectTypeScriptInfo } from './collectTypeScriptInfo';
 import { resolvePluginImport } from './pluginImport';
 
@@ -32,6 +36,11 @@ function defaultTargetFromRspackTargets(targets: Record<string, string>) {
     const remap = REMAP[k];
     if (remap === null) continue;
     const name = remap || k;
+    if (result[name] !== undefined && sharesVersionsWithAndroid(name)) {
+      const previous = encodeVersion(result[name]);
+      const next = encodeVersion(version);
+      if (next === null || (previous !== null && next >= previous)) continue;
+    }
     result[name] = version;
   }
   return result;
