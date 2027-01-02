@@ -53,6 +53,11 @@ impl Resolution {
     self.path
   }
 
+  /// Consume the resolved path and its suffix without copying their contents.
+  pub fn into_path_query_fragment(self) -> (PathBuf, Option<String>, Option<String>) {
+    (self.path, self.query, self.fragment)
+  }
+
   /// Returns the path query `?query`, contains the leading `?`
   pub fn query(&self) -> Option<&str> {
     self.query.as_deref()

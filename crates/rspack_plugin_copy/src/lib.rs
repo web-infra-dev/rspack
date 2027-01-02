@@ -23,7 +23,7 @@ use rspack_error::{Diagnostic, Error, Result, ToStringResultToRspackResultExt};
 use rspack_fs::FsResultToIoResultExt;
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHashDigest, RspackHasher};
 use rspack_hook::{plugin, plugin_hook};
-use rspack_paths::{MAIN_SEPARATOR, Utf8Path, Utf8PathBuf, Utf8PathExt};
+use rspack_paths::{MAIN_SEPARATOR, Utf8Path, Utf8PathBuf, Utf8PathExt, normalize_for_resolution};
 use rspack_util::{fx_hash::FxDashSet, sort::SortExt};
 
 mod pattern_cache;
@@ -226,8 +226,9 @@ impl CopyRspackPlugin {
     };
 
     let to = if let Some(to) = pattern.to.as_ref() {
-      let to = match to {
-        ToOption::String(s) => s.to_owned(),
+      // Like copy-webpack-plugin, infer the type from normalized strings but raw callback results.
+      match to {
+        ToOption::String(s) => Utf8Path::new(s).normalize().into_owned().into_string(),
         ToOption::Fn(r) => {
           let result = r(ToFnCtx {
             context,
@@ -249,9 +250,7 @@ impl CopyRspackPlugin {
             }
           }
         }
-      };
-
-      Utf8Path::new(&to).normalize().into_owned().into_string()
+      }
     } else {
       String::new()
     };
@@ -280,6 +279,8 @@ impl CopyRspackPlugin {
     };
 
     let filename = if filename.is_absolute() {
+      // Resolve ".." in callback results before pathdiff compares components with output_path.
+      let filename = normalize_for_resolution(&filename);
       if let Some(filename) = pathdiff::diff_utf8_paths(filename, output_path) {
         filename
       } else {
@@ -301,7 +302,7 @@ impl CopyRspackPlugin {
     if matches!(from_type, FromType::Dir | FromType::Glob) {
       logger.debug(format!("added '{absolute_filename}' as a file dependency",));
 
-      file_dependencies.insert(absolute_filename.normalize().into_owned());
+      file_dependencies.insert(normalize_for_resolution(&absolute_filename).into_owned());
     }
 
     // TODO cache
@@ -392,6 +393,11 @@ impl CopyRspackPlugin {
       RawBufferSource::from(source_vec).boxed()
     };
 
+    // Trailing separators guide type inference but must not become part of asset names.
+    let filename = match normalize_for_resolution(&filename) {
+      Cow::Borrowed(path) if std::ptr::eq(path, filename.as_path()) => filename.into_string(),
+      normalized => normalized.into_owned().into_string(),
+    };
     let filename = if matches!(&to_type, ToType::Template) {
       logger.log(format!(
         "interpolating template '{filename}' for '${source_filename}'...`"
@@ -406,7 +412,7 @@ impl CopyRspackPlugin {
       let content_hash = content_hash.rendered(compilation.options.output.hash_digest_length);
       let template_str = compilation
         .get_asset_path(
-          &Filename::from(filename.to_string()),
+          &Filename::from(filename.as_str()),
           PathData::default()
             .filename(source_filename.as_str())
             .content_hash(content_hash)
@@ -420,10 +426,7 @@ impl CopyRspackPlugin {
 
       template_str
     } else {
-      match filename.normalize() {
-        Cow::Borrowed(path) if std::ptr::eq(path, filename.as_path()) => filename.into_string(),
-        normalized => normalized.into_owned().into_string(),
-      }
+      filename
     };
     let filename = match normalize_glob_path_separators(&filename) {
       Cow::Borrowed(_) => filename,
@@ -503,7 +506,7 @@ impl CopyRspackPlugin {
     let glob_query = match from_type {
       FromType::Dir => {
         logger.debug(format!("added '{abs_from}' as a context dependency"));
-        context_dependencies.insert(abs_from.normalize().into_owned());
+        context_dependencies.insert(normalize_for_resolution(&abs_from).into_owned());
         context = abs_from.as_path().into();
 
         if dot_enable.is_none() {
@@ -515,7 +518,7 @@ impl CopyRspackPlugin {
       }
       FromType::File => {
         logger.debug(format!("added '{abs_from}' as a file dependency"));
-        file_dependencies.insert(abs_from.normalize().into_owned());
+        file_dependencies.insert(normalize_for_resolution(&abs_from).into_owned());
         context = abs_from.parent().unwrap_or(Utf8Path::new("")).into();
 
         if dot_enable.is_none() {
@@ -551,7 +554,7 @@ impl CopyRspackPlugin {
         .metadata(Utf8Path::new(&glob_base_dir))
         .await
         .is_ok();
-      let glob_base_dir = Utf8PathBuf::from(glob_base_dir).normalize().into_owned();
+      let glob_base_dir = normalize_for_resolution(Utf8Path::new(&glob_base_dir)).into_owned();
       // Align with copy-webpack-plugin: a glob base dir that does not exist yet is
       // a missing dependency, not a context dependency. The watcher reports a
       // registered context dependency absent from disk as removed, which forced a

@@ -4,6 +4,7 @@ import defer * as dynamic_named from "./commonjs/dynamic_named.cjs";
 import defer * as dynamic_named_ns from "./commonjs/dynamic_named_ns.cjs";
 import defer * as dynamic_both from "./commonjs/dynamic_both.cjs";
 import defer * as dynamic_both_ns from "./commonjs/dynamic_both_ns.cjs";
+import defer * as spreadable from "./commonjs/spreadable.cjs";
 
 import defer * as flagged_default from "./commonjs/flagged_default.js";
 import defer * as flagged_default_ns from "./commonjs/flagged_default_ns.js";
@@ -107,6 +108,7 @@ it("should defer the module until first use", () => {
 
 	reset();
 	assertIsNamespaceObject(dynamic_named_ns);
+	expect([].concat(dynamic_named_ns)[0]).toBe(dynamic_named_ns);
 	assertUntouched();
 	Reflect.get(dynamic_named_ns, "f");
 	assertTouched();
@@ -172,8 +174,15 @@ it("should defer the module until first use", () => {
 
 	reset();
 	assertIsNamespaceObject(esm_both_ns);
+	const modules = [].concat(esm_both_ns);
+	expect(modules[0]).toBe(esm_both_ns);
+	const key = Symbol();
+	expect(key in esm_both_ns).toBe(false);
+	expect(Object.hasOwn(esm_both_ns, key)).toBe(false);
+	expect(Reflect.defineProperty(esm_both_ns, key, {})).toBe(false);
+	expect(Reflect.defineProperty(esm_both_ns, "then", {})).toBe(false);
 	assertUntouched();
-	Reflect.get(esm_both_ns, "default");
+	expect(modules[0].x).toBe(1);
 	assertTouched();
 	expect(Reflect.get(esm_both_ns, "default")()).toBe("func");
 	expect(Reflect.get(esm_both_ns, "x")).toBe(1);
@@ -204,6 +213,18 @@ it("should defer the module until first use", () => {
 	assertIsNamespaceObject(never);
 	expect((mod => mod.then)(never)).toBeUndefined();
 });
+
+it("should expose CommonJS symbols on an existing deferred namespace after require", () => {
+	reset();
+	const ns = spreadable;
+	expect(ns[Symbol.isConcatSpreadable]).toBeUndefined();
+	assertUntouched();
+
+	require("./commonjs/spreadable.cjs");
+	assertTouched();
+	expect(ns[Symbol.isConcatSpreadable]).toBe(true);
+});
+
 function assertIsNamespaceObject(ns) {
 	if (typeof ns !== "object" || !ns)
 		throw new TypeError("namespace is not an object.");

@@ -1,0 +1,8 @@
+{
+  "type": "module",
+  "version": "1.2.0",
+  "config": {
+    "theme": { "colors": { "text": { "primary": "blue" }, "accent": "red" } }
+  },
+  "sideEffects": false
+}

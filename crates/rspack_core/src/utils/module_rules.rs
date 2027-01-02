@@ -104,7 +104,7 @@ pub async fn module_rules_matcher<'ctx>(
     };
     *rest = tail;
     let matched = match match_conditions_sync(resource_path, rule, ctx, &resource_data) {
-      Some(result) => result?,
+      Some(result) => result,
       None => match_conditions_async(rule, ctx, &resource_data).await?,
     };
     if !matched {
@@ -138,22 +138,8 @@ pub async fn module_rules_matcher<'ctx>(
 
 macro_rules! ensure_sync_matched {
   ($result:expr) => {
-    match $result {
-      Some(Ok(true)) => {}
-      Some(Ok(false)) => return Some(Ok(false)),
-      Some(Err(err)) => return Some(Err(err)),
-      None => return None,
-    }
-  };
-}
-
-macro_rules! ensure_sync_not_matched {
-  ($result:expr) => {
-    match $result {
-      Some(Ok(true)) => return Some(Ok(false)),
-      Some(Ok(false)) => {}
-      Some(Err(err)) => return Some(Err(err)),
-      None => return None,
+    if !$result? {
+      return Some(false);
     }
   };
 }
@@ -161,7 +147,7 @@ macro_rules! ensure_sync_not_matched {
 fn check_optional_sync(
   condition: &RuleSetConditionWithEmpty,
   data: Option<DataRef<'_>>,
-) -> Option<Result<bool>> {
+) -> Option<bool> {
   match data {
     Some(data) => condition.try_match_sync(data),
     None => condition.match_when_empty_sync(),
@@ -183,25 +169,16 @@ fn match_conditions_sync<'ctx>(
   module_rule: &ModuleRule,
   ctx: &MatchContext<'ctx>,
   resource_data: &MatchResource<'ctx>,
-) -> Option<Result<bool>> {
+) -> Option<bool> {
   let matcher = &module_rule.matcher;
   if let Some(test_rule) = &matcher.rspack_resource {
     ensure_sync_matched!(test_rule.try_match_sync(resource_data.as_data_ref()));
   }
 
-  let test_unmatched = if let Some(test_rule) = &matcher.test {
-    match test_rule.try_match_str_sync(resource_path) {
-      Some(Ok(true)) => false,
-      Some(Ok(false)) => true,
-      Some(Err(err)) => return Some(Err(err)),
-      None => return None,
-    }
-  } else {
-    false
-  };
-  if test_unmatched {
-    return Some(Ok(false));
-  } else if let Some(resource_rule) = &matcher.resource {
+  if let Some(test_rule) = &matcher.test {
+    ensure_sync_matched!(test_rule.try_match_str_sync(resource_path));
+  }
+  if let Some(resource_rule) = &matcher.resource {
     ensure_sync_matched!(resource_rule.try_match_str_sync(resource_path));
   }
 
@@ -209,8 +186,10 @@ fn match_conditions_sync<'ctx>(
     ensure_sync_matched!(include_rule.try_match_str_sync(resource_path));
   }
 
-  if let Some(exclude_rule) = &matcher.exclude {
-    ensure_sync_not_matched!(exclude_rule.try_match_str_sync(resource_path));
+  if let Some(exclude_rule) = &matcher.exclude
+    && exclude_rule.try_match_str_sync(resource_path)?
+  {
+    return Some(false);
   }
 
   if let Some(resource_query_rule) = &matcher.resource_query {
@@ -292,7 +271,7 @@ fn match_conditions_sync<'ctx>(
     }
   }
 
-  Some(Ok(true))
+  Some(true)
 }
 
 async fn match_conditions_async<'ctx>(

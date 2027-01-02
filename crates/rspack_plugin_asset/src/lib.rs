@@ -826,8 +826,7 @@ impl ParserAndGenerator for AssetParserAndGenerator {
     let CanonicalizedDataUrlOption::Asset(is_inline) = asset_build_info.data_url else {
       return Ok(hasher.digest(&compilation.options.output.hash_digest));
     };
-    let generator_options = module.get_generator_options(&compilation.options.module);
-    let module_generator_options = generator_options.as_deref();
+    let module_generator_options = module.get_generator_options();
     if is_inline {
       if let Some(AssetGeneratorDataUrl::Options(data_url_options)) =
         module_generator_options.and_then(GeneratorOptions::asset_data_url)

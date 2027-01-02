@@ -1,7 +1,14 @@
-use std::{fmt::Debug, hash::Hash};
+use std::{fmt::Debug, hash::Hash, sync::Arc};
 
+use memchr::{memchr2, memmem::Finder};
 use regex::RegexBuilder;
-use regex_syntax::hir::{Hir, HirKind, Look, literal::ExtractKind};
+use regex_syntax::{
+  hir::{
+    Hir, HirKind, Look,
+    literal::{ExtractKind, Literal},
+  },
+  is_meta_character,
+};
 use regress::Match;
 use rspack_error::{Error, error};
 
@@ -101,26 +108,145 @@ impl HashRustRegex {
   }
 }
 
+/// Share the compiled searcher without increasing the size of every Algo.
+#[derive(Clone, Debug)]
+pub struct LiteralSearcher(Arc<Finder<'static>>);
+
+impl Hash for LiteralSearcher {
+  fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+    self.0.needle().hash(state);
+  }
+}
+
+impl LiteralSearcher {
+  fn new(needle: &[u8]) -> Self {
+    Self(Arc::new(Finder::new(needle).into_owned()))
+  }
+
+  pub(super) fn find(&self, text: &str) -> Option<std::ops::Range<usize>> {
+    let start = self.0.find(text.as_bytes())?;
+    Some(start..start + self.0.needle().len())
+  }
+
+  pub(super) fn find_segment(&self, text: &str) -> Option<std::ops::Range<usize>> {
+    let bytes = text.as_bytes();
+    let len = self.0.needle().len();
+    let mut start = 0;
+    while bytes.len() - start >= len + 2 {
+      // Leave room for both separators. The offset points just before the literal.
+      let left = start + self.0.find(&bytes[start + 1..bytes.len() - 1])?;
+      let right = left + len + 1;
+      if matches!(bytes[left], b'/' | b'\\') && matches!(bytes[right], b'/' | b'\\') {
+        return Some(left..right + 1);
+      }
+      // The literal contains no separator, so no valid match can start
+      // before the next separator. It might be right at the end of the literal.
+      start = right + memchr2(b'/', b'\\', &bytes[right..])?;
+    }
+    None
+  }
+}
+
+/// A masked comparison for up to eight trailing bytes. Cloning an Algo copies
+/// these two words so the matcher can be reused without cloning a string.
+#[derive(Clone, Debug, Hash)]
+pub struct ShortSuffix {
+  mask: u64,
+  value: u64,
+}
+
+impl ShortSuffix {
+  fn new(bytes: &[u8], ignore_case: bool) -> Self {
+    // Store the suffix in the low bytes in the same order as tail_word.
+    let mut mask = 0;
+    let mut value = 0;
+    for &byte in bytes {
+      // Clear the ASCII case bit only at letters, keeping punctuation exact.
+      let bits = if ignore_case && byte.is_ascii_alphabetic() {
+        0xdf
+      } else {
+        0xff
+      };
+      mask = (mask << 8) | u64::from(bits);
+      value = (value << 8) | u64::from(byte & bits);
+    }
+    Self { mask, value }
+  }
+
+  #[inline]
+  fn matches(&self, tail: u64) -> bool {
+    tail & self.mask == self.value
+  }
+}
+
+#[inline]
+fn tail_word(text: &str) -> u64 {
+  let bytes = text.as_bytes();
+  if let Some(tail) = bytes.last_chunk::<8>() {
+    return u64::from_be_bytes(*tail);
+  }
+  // Zero padding cannot match a missing byte because short suffixes exclude NUL.
+  bytes.iter().fold(0, |word, &b| (word << 8) | u64::from(b))
+}
+
 #[derive(Clone, Debug, Hash)]
 pub enum Algo {
-  /// Regress is considered having the same behaviors as RegExp in JS.
-  /// But Regress has poor performance. To improve performance of regex matching,
-  /// we would try to use some fast algo to do matching, when we detect some special pattern.
-  /// See details at https://github.com/web-infra-dev/rspack/pull/3113
-  EndWith {
-    pats: Vec<String>,
-    ignore_case: bool,
-  },
+  /// Exact suffixes can be tested without invoking the JS regex engine.
+  EndWith(EndWith),
+  Contains(LiteralSearcher),
+  Segment(LiteralSearcher),
   RustRegex(HashRustRegex),
   Regress(HashRegressRegex),
 }
 
 impl Algo {
   pub(crate) fn new(expr: &str, flags: &str) -> Result<Algo, Error> {
-    if let Some(algo) = Self::try_compile_to_end_with_fast_path(expr, flags) {
-      Ok(algo)
-    } else {
-      HashRegressRegex::new(expr, flags).map(Algo::Regress)
+    if let Some(algo) = Self::try_compile(expr, flags) {
+      return Ok(algo);
+    }
+    HashRegressRegex::new(expr, flags).map(Algo::Regress)
+  }
+
+  fn try_compile(expr: &str, flags: &str) -> Option<Self> {
+    // Avoid building HIR for plain path segments and unescaped literals.
+    if flags.is_empty() {
+      if let Some(segment) = expr
+        .strip_prefix(r"[\\/]")
+        .and_then(|p| p.strip_suffix(r"[\\/]"))
+        && !segment.is_empty()
+        && !segment.contains('/')
+        && !segment.chars().any(is_meta_character)
+      {
+        return Some(Self::Segment(LiteralSearcher::new(segment.as_bytes())));
+      }
+      // A finder uses more memory than the regex for zero or one byte.
+      if expr.len() > 1 && !expr.chars().any(is_meta_character) {
+        return Some(Self::Contains(LiteralSearcher::new(expr.as_bytes())));
+      }
+    }
+
+    // Only suffix tests support 'g' and 'i'. Sticky and other flags need JS semantics.
+    let mut ignore_case = false;
+    for flag in flags.chars() {
+      match flag {
+        'i' => ignore_case = true,
+        'g' => {}
+        _ => return None,
+      }
+    }
+
+    let hir = regex_syntax::parse(expr).ok()?;
+    match hir.kind() {
+      HirKind::Literal(lit) if flags.is_empty() && lit.0.len() > 1 && is_escaped_literal(expr) => {
+        Some(Self::Contains(LiteralSearcher::new(&lit.0)))
+      }
+      HirKind::Concat(parts)
+        if parts[0].kind() != &HirKind::Look(Look::Start)
+          && parts[parts.len() - 1].kind() == &HirKind::Look(Look::End) =>
+      {
+        EndWith::try_compile(&hir, ignore_case).map(Self::EndWith)
+      }
+      _ => None,
     }
   }
 
@@ -128,86 +254,110 @@ impl Algo {
     HashRustRegex::new(expr, flags).map(Algo::RustRegex)
   }
 
-  fn try_compile_to_end_with_fast_path(expr: &str, flags: &str) -> Option<Algo> {
-    // Only optimize when flags are a subset of those that do not affect simple
-    // suffix semantics for the inputs we care about (paths/extensions).
-    // - 'g' doesn't affect a single `test()` call.
-    // - 'i' is handled explicitly via `ignore_case`.
-    // - 'y' (sticky) changes the allowed start position of matches, so we must
-    //   conservatively bail out of this fast path when it is present.
-    let mut ignore_case = false;
-    for flag in flags.chars() {
-      match flag {
-        'i' => {
-          ignore_case = true;
-        }
-        'g' => {}
-        // Any other flag (including 'y' sticky) is unsupported for the fast
-        // path; fall back to Regress for full JS semantics.
-        _ => {
-          return None;
-        }
-      }
+  pub(crate) fn test(&self, text: &str) -> bool {
+    match self {
+      Self::EndWith(suffix) => suffix.test(text),
+      Self::Contains(literal) => literal.0.find(text.as_bytes()).is_some(),
+      Self::Segment(segment) => segment.find_segment(text).is_some(),
+      Self::RustRegex(regex) => regex.regex.is_match(text),
+      Self::Regress(regex) => regex.find(text).is_some(),
     }
+  }
+}
 
-    let hir = regex_syntax::parse(expr).ok()?;
+/// Compiled suffixes for boolean tests. Cloning a regex copies the compiled
+/// candidates so it can be reused without parsing its source again.
+#[derive(Clone, Debug, Hash)]
+pub enum EndWith {
+  // Inline a single short suffix to avoid a separate allocation.
+  Short(ShortSuffix),
+  Shorts(Box<[ShortSuffix]>),
+  Strings {
+    pats: Box<[String]>,
+    ignore_case: bool,
+  },
+}
+
+impl EndWith {
+  fn try_compile(hir: &Hir, ignore_case: bool) -> Option<Self> {
     let seq = regex_syntax::hir::literal::Extractor::new()
       .kind(ExtractKind::Suffix)
-      .extract(&hir);
-    if is_ends_with_regex(&hir) && seq.is_exact() {
-      let literals = seq.literals()?;
-      let mut pats = Vec::with_capacity(literals.len());
-
-      if ignore_case {
-        // Only use case-insensitive fast path when all suffix literals are ASCII.
-        for item in literals.iter() {
-          let bytes = item.as_bytes();
-          if !bytes.iter().all(u8::is_ascii) {
-            return None;
-          }
-          pats.push(String::from_utf8_lossy(bytes).to_string());
-        }
-      } else {
-        for item in literals.iter() {
-          pats.push(String::from_utf8_lossy(item.as_bytes()).to_string());
-        }
-      }
-
-      Some(Algo::EndWith { pats, ignore_case })
-    } else {
-      None
+      .extract(hir);
+    if !seq.is_exact() {
+      return None;
     }
+
+    let literals = seq.literals()?;
+    if literals.iter().all(|lit| {
+      let bytes = lit.as_bytes();
+      (1..=8).contains(&bytes.len()) && bytes.is_ascii() && !bytes.contains(&0)
+    }) {
+      let pack = |lit: &Literal| ShortSuffix::new(lit.as_bytes(), ignore_case);
+      return Some(match literals {
+        [lit] => Self::Short(pack(lit)),
+        _ => Self::Shorts(literals.iter().map(pack).collect()),
+      });
+    }
+
+    if ignore_case && !literals.iter().all(|lit| lit.as_bytes().is_ascii()) {
+      return None;
+    }
+    let pats = literals
+      .iter()
+      .map(|lit| {
+        let mut pat = String::from_utf8_lossy(lit.as_bytes()).into_owned();
+        if ignore_case {
+          pat.make_ascii_lowercase();
+        }
+        pat
+      })
+      .collect();
+    Some(Self::Strings { pats, ignore_case })
   }
 
-  pub(crate) fn test(&self, str: &str) -> bool {
+  #[inline]
+  fn test(&self, text: &str) -> bool {
     match self {
-      Algo::RustRegex(regex) => regex.regex.is_match(str),
-      Algo::Regress(regex) => regex.find(str).is_some(),
-      Algo::EndWith { pats, ignore_case } => {
+      Self::Short(suffix) => suffix.matches(tail_word(text)),
+      Self::Shorts(suffixes) => {
+        let tail = tail_word(text);
+        suffixes.iter().any(|suffix| suffix.matches(tail))
+      }
+      Self::Strings { pats, ignore_case } => {
         if *ignore_case {
-          pats
+          return pats
             .iter()
-            .any(|pat| ends_with_ascii_case_insensitive(str, pat))
-        } else {
-          pats.iter().any(|pat| str.ends_with(pat))
+            .any(|pat| ends_with_ascii_case_insensitive(text, pat));
         }
+        // The common single-suffix case only needs one string comparison.
+        let Some((first, rest)) = pats.split_first() else {
+          return false;
+        };
+        text.ends_with(first) || rest.iter().any(|pat| text.ends_with(pat))
       }
     }
   }
 }
 
-fn is_ends_with_regex(hir: &Hir) -> bool {
-  if let HirKind::Concat(list) = hir.kind() {
-    list[0].kind() != &HirKind::Look(Look::Start)
-      && list[list.len() - 1].kind() == &HirKind::Look(Look::End)
-  } else {
-    false
+// HIR can fold other syntax into a literal. Only accept plain text and
+// escaped punctuation: e.g. `\a` means "a" in JS but a bell in regex-syntax.
+fn is_escaped_literal(expr: &str) -> bool {
+  let mut chars = expr.chars();
+  while let Some(c) = chars.next() {
+    if c == '\\' {
+      if !matches!(chars.next(), Some(c) if c == '/' || is_meta_character(c)) {
+        return false;
+      }
+    } else if is_meta_character(c) {
+      return false;
+    }
   }
+  true
 }
 
-fn ends_with_ascii_case_insensitive(s: &str, pat: &str) -> bool {
+fn ends_with_ascii_case_insensitive(s: &str, lowercase_pat: &str) -> bool {
   let s_bytes = s.as_bytes();
-  let pat_bytes = pat.as_bytes();
+  let pat_bytes = lowercase_pat.as_bytes();
   let s_len = s_bytes.len();
   let pat_len = pat_bytes.len();
 
@@ -217,9 +367,7 @@ fn ends_with_ascii_case_insensitive(s: &str, pat: &str) -> bool {
 
   let start = s_len - pat_len;
   for i in 0..pat_len {
-    let sc = s_bytes[start + i].to_ascii_lowercase();
-    let pc = pat_bytes[i].to_ascii_lowercase();
-    if sc != pc {
+    if s_bytes[start + i].to_ascii_lowercase() != pat_bytes[i] {
       return false;
     }
   }
@@ -231,15 +379,8 @@ mod test_algo {
   use super::*;
 
   impl Algo {
-    fn end_with_pats(&self) -> std::collections::HashSet<&str> {
-      match self {
-        Algo::EndWith { pats, .. } => pats.iter().map(|s| s.as_str()).collect(),
-        Algo::Regress(_) | Algo::RustRegex(_) => panic!("expect EndWith"),
-      }
-    }
-
     fn is_end_with(&self) -> bool {
-      matches!(self, Self::EndWith { .. })
+      matches!(self, Self::EndWith(_))
     }
 
     fn is_regress(&self) -> bool {
@@ -284,16 +425,20 @@ mod test_algo {
 
   #[test]
   fn correct_end_with() {
-    use std::collections::HashSet;
-    let algo = Algo::new("\\.js$", "").unwrap();
-    assert_eq!(algo.end_with_pats(), HashSet::from([".js"]));
-    let algo = Algo::new("\\.(jsx?|tsx?)$", "").unwrap();
-    assert_eq!(
-      algo.end_with_pats(),
-      HashSet::from([".jsx", ".tsx", ".js", ".ts"])
-    );
-    let algo = Algo::new("\\.(svg|png)$", "").unwrap();
-    assert_eq!(algo.end_with_pats(), HashSet::from([".svg", ".png"]));
+    for (pattern, suffixes) in [
+      (r"\.js$", &[".js"][..]),
+      (r"\.(jsx?|tsx?)$", &[".jsx", ".tsx", ".js", ".ts"]),
+      (r"\.(svg|png)$", &[".svg", ".png"]),
+    ] {
+      let algo = Algo::new(pattern, "").unwrap();
+      assert!(algo.is_end_with());
+      for suffix in suffixes {
+        assert!(algo.test(suffix));
+        assert!(algo.test(&format!("src/index{suffix}")));
+        assert!(!algo.test(&suffix[1..]));
+        assert!(!algo.test(&format!("src/index{suffix}.map")));
+      }
+    }
   }
 
   #[test]

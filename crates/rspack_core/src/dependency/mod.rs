@@ -62,8 +62,7 @@ pub struct ExportSpec {
   pub terminal_binding: Option<bool>,
   pub priority: Option<u8>,
   pub hidden: Option<bool>,
-  pub from: Option<ModuleGraphConnection>,
-  pub from_export: Option<ModuleGraphConnection>,
+  pub from: Option<DependencyId>,
   pub inlinable: Option<EvaluatedInlinableValue>,
   /// The export is a fake namespace object of a non-ESM module, whose `default` property is the
   /// exports object of that module itself.
@@ -112,8 +111,8 @@ pub struct ExportsSpec {
   pub priority: Option<u8>,
   pub can_mangle: Option<bool>,
   pub terminal_binding: Option<bool>,
-  pub from: Option<ModuleGraphConnection>,
-  pub dependencies: Option<Vec<ModuleIdentifier>>,
+  pub from: Option<DependencyId>,
+  pub dependencies: smallvec::SmallVec<[ModuleIdentifier; 1]>,
   pub hide_export: Option<FxHashSet<Atom>>,
   pub exclude_exports: Option<FxHashSet<Atom>>,
 }
@@ -383,6 +382,44 @@ pub fn create_referenced_exports_by_referenced_specifiers(
   exports_info_artifact: &ExportsInfoArtifact,
   exports_info: &ExportsInfoData,
 ) -> Vec<ReferencedExport> {
+  create_referenced_exports_with_path_resolver(
+    referenced_specifiers,
+    exports_type,
+    exports_info_artifact,
+    exports_info,
+    |names| match names {
+      [first, rest @ ..] if first == "default" => match exports_type {
+        ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => rest,
+        ExportsType::Dynamic => &[],
+        ExportsType::Namespace => names,
+      },
+      _ => names,
+    },
+  )
+}
+
+pub fn create_commonjs_require_referenced_exports(
+  referenced_specifiers: &[ReferencedSpecifier],
+  exports_type: ExportsType,
+  exports_info_artifact: &ExportsInfoArtifact,
+  exports_info: &ExportsInfoData,
+) -> Vec<ReferencedExport> {
+  create_referenced_exports_with_path_resolver(
+    referenced_specifiers,
+    exports_type,
+    exports_info_artifact,
+    exports_info,
+    |names| names,
+  )
+}
+
+fn create_referenced_exports_with_path_resolver(
+  referenced_specifiers: &[ReferencedSpecifier],
+  exports_type: ExportsType,
+  exports_info_artifact: &ExportsInfoArtifact,
+  exports_info: &ExportsInfoData,
+  resolve_path: impl Fn(&[Atom]) -> &[Atom],
+) -> Vec<ReferencedExport> {
   let mut refs = vec![];
   for ReferencedSpecifier {
     names,
@@ -390,36 +427,22 @@ pub fn create_referenced_exports_by_referenced_specifiers(
     namespace_object_as_context,
   } in referenced_specifiers
   {
-    let mut names = names.as_slice();
-
-    if let Some(id) = names.first()
-      && id == "default"
-    {
-      match exports_type {
-        ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
-          if names.len() == 1 {
-            return create_exports_object_referenced();
-          }
-          names = &names[1..];
-        }
-        ExportsType::Dynamic => {
-          return create_exports_object_referenced();
-        }
-        _ => {}
-      }
+    let mut path = resolve_path(names);
+    if path.is_empty() && !names.is_empty() {
+      return create_exports_object_referenced();
     }
 
     if *is_call
       && (*namespace_object_as_context
-        || should_reference_call_receiver(names, exports_type, exports_info_artifact, exports_info))
+        || should_reference_call_receiver(path, exports_type, exports_info_artifact, exports_info))
     {
-      names = &names[..names.len().saturating_sub(1)];
-      if names.is_empty() {
+      path = &path[..path.len().saturating_sub(1)];
+      if path.is_empty() {
         return create_exports_object_referenced();
       }
     }
     refs.push(
-      ReferencedExport::from(names)
+      ReferencedExport::from(path)
         .with_can_mangle(false)
         .with_can_inline(false),
     );

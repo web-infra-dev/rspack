@@ -1,0 +1,423 @@
+---
+description: 'Rspack 2.4 提升了 lazy barrel 的构建性能，改进了 ESM 命名空间的 tree shaking，并通过默认启用 compact-hashed ID 和精简函数调用代码减小产物体积。'
+date: 2026-12-30 14:00:00
+sidebar: false
+authors:
+  - name: Yu Feng
+    avatar: 'https://github.com/JSerFeng.png'
+    github: 'JSerFeng'
+  - name: LingyuCoder
+    avatar: 'https://github.com/LingyuCoder.png'
+    github: 'LingyuCoder'
+  - name: Gengkun He
+    avatar: 'https://github.com/ahabhgk.png'
+    github: 'ahabhgk'
+  - name: hai-x
+    avatar: 'https://github.com/hai-x.png'
+    github: 'hai-x'
+  - name: Zhixin Jin
+    avatar: 'https://github.com/intellild.png'
+    github: 'intellild'
+  - name: Congcong Pan
+    avatar: 'https://github.com/SyMind.png'
+    github: 'SyMind'
+  - name: Jiahan Chen
+    avatar: 'https://github.com/chenjiahan.png'
+    github: 'chenjiahan'
+  - name: Pengfei Shu
+    avatar: 'https://github.com/stormslowly.png'
+    github: 'stormslowly'
+  - name: Chenwei Dai
+    avatar: 'https://github.com/Timeless0911.png'
+    github: 'Timeless0911'
+  - name: Sooniter
+    avatar: 'https://github.com/sooniter.png'
+    github: 'sooniter'
+---
+
+import { BlogAuthors } from '@rstackjs/doc-ui/blog-authors';
+
+# Rspack 2.4 发布公告
+
+_2026 年 12 月 30 日_
+
+<BlogAuthors />
+
+![](https://assets.rspack.rs/rspack/rspack-banner-v2.4.png)
+
+Rspack 2.4 现已发布！本次更新带来了显著的性能提升，优化了产物体积，以及让 HMR 开发体验更加稳定可靠，并引入了一些新特性。
+
+---
+
+以下是本次更新的主要变化。
+
+- [性能提升](#performance)
+  - [lazy barrel 优化](#lazy-barrel)
+  - [更快的并行 loader](#parallel-loaders)
+- [产物体积优化](#bundle-size-optimizations)
+  - [tree shaking](#tree-shaking)
+  - [默认启用 compact-hashed ID](#compact-hashed-ids)
+  - [更精简的函数调用代码](#smaller-function-calls)
+- [新特性](#new-features)
+  - [控制规则匹配](#rules-as)
+  - [按资源类型配置 `devtool` 数组](#devtool-arrays)
+  - [`nativeWatcher` 支持轮询和软链接](#rspack-watcher)
+- [提升 HMR 稳定性](#improved-hmr-reliability)
+- [其他改进](#other-improvements)
+- [生态](#ecosystem)
+  - [Rsbuild](#rsbuild)
+  - [Rslib](#rslib)
+  - [Rstest](#rstest)
+  - [Rspress](#rspress)
+
+## 性能提升 \{#performance}
+
+Rspack 2.4 相比 2.3 版本，在冷构建、缓存构建和 HMR 构建方面性能均有提升。
+
+在 [benchmark](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467) 中，平均冷构建耗时相比 2.3 **减少了 14.0%**。使用持久化缓存时，平均构建耗时**减少了 32.1%**。在开发模式下 HMR 的平均编译耗时**减少了 18.9%**。
+
+![react-dashboard 平均冷构建耗时减少 14.0%，使用持久化缓存时减少 32.1%，HMR 编译耗时减少 18.9%（40.76 ms 降至 33.04 ms）](https://assets.rspack.rs/rspack/assets/rspack-v2-4-cold-build.svg)
+
+冷构建时，平均峰值内存占用（RSS）从 1,422.5 MiB 降至 1,033.4 MiB，**降低了 27.4%**。
+
+![react-dashboard 冷构建峰值内存（RSS）平均减少 27.4%](https://assets.rspack.rs/rspack/assets/rspack-v2-4-peak-memory.svg)
+
+### lazy barrel 优化 \{#lazy-barrel}
+
+在 JavaScript 中，我们通常将集中导出其他模块内容的文件称为 **barrel 文件**。例如，图标库通常会通过一个 `index.js` 文件统一导出所有图标，方便用户按需导入。
+
+Rspack 的 [**Lazy barrel**](/zh/guide/advanced/lazy-barrel) 优化可以避免构建未使用的模块。例如，当你从上千个图标中只导入两个时，Rspack 可以跳过其余图标的构建。
+
+但此前，如果 barrel 文件通过 `export *` 从另一个 barrel 文件中导出所有图标，这项优化就会失效。
+
+在 Rspack 2.4 中，Lazy barrel 优化可以穿透多层 `export *`，只构建实际需要的模块。
+
+```js
+// index.js
+import { Bolt } from './icons';
+render(Bolt);
+
+// icons/index.js (sideEffects: false)
+export * from './all';
+
+// icons/all.js (sideEffects: false)
+export { default as Bolt } from './Bolt'; // 构建
+export { default as Camera } from './Camera'; // 跳过
+```
+
+以下是冷构建中从各包导入两个导出时的对比：
+
+| 依赖包              |        构建模块数 | 模块图构建耗时 |
+| ------------------- | ----------------: | -------------: |
+| `@ant-design/icons` | 1,719 → 15 (-99%) |     **-92.8%** |
+| `@mui/material`     |  853 → 524 (-39%) |     **-38.3%** |
+| `motion/react`      |  460 → 299 (-35%) |     **-25.8%** |
+| `echarts/charts`    |  412 → 165 (-60%) |     **-45.8%** |
+
+### 更快的并行 loader \{#parallel-loaders}
+
+Rspack 的[并行 Loader](/zh/guide/features/loader#parallel-loader) 允许并行执行 loader，以更好地利用多核 CPU、提升构建性能。例如，多个 worker 可以同时用 `less-loader` 编译不同的 `.less` 文件。但在之前的实现中，无论是任务分发与结果回传，还是 worker 访问模块信息，都需要经过 Node.js 主线程中转，这带来了两个问题：
+
+1. **主线程阻塞与额外的内存复制**：任务和数据必须经由主线程中转与复制。假设一个 worker 刚编译完 `button.less`，而主线程正在执行同步插件，即使 `card.less` 已经准备好，worker 也得等主线程空下来才能拿到下一个任务。
+2. **worker 访问模块信息绕道主线程**：loader 在 worker 中访问模块信息时，无法直接读取 Rust 模块实例，只能经由主线程转发请求。
+
+Rspack 2.4 带来了全新的并行 loader 实现，解决了上述两个问题：
+
+1. **直接分发任务，减少内存复制**：Rust 直接向 worker 下发任务并接收结果，不再经由 Node.js 主线程中转和额外复制数据；即使主线程还在执行同步插件，worker 也能接着编译 `card.less`。
+
+![并行 loader 任务分发对比，Rspack 2.4 由 Rust 直接向 worker 分发任务，无需主线程中转](https://assets.rspack.rs/rspack/assets/rspack-v2-4-parallel-loaders-dispatch-zh.svg)
+
+2. **worker 直接访问 Rust 模块实例**：loader 在 worker 中可直接访问对应的 Rust 模块实例，不再像之前那样绕道 Node.js 主线程转发请求。
+
+![并行 loader 模块访问对比，Rspack 2.4 允许 worker 直接访问 Rust 模块实例](https://assets.rspack.rs/rspack/assets/rspack-v2-4-parallel-loaders-rust-access-zh.svg)
+
+详情及配置方式请参考 [并行 Loader](/zh/guide/features/loader#parallel-loader)。
+
+## 产物体积优化 \{#bundle-size-optimizations}
+
+Rspack 2.4 通过改进 tree shaking、默认使用更短的模块和 chunk ID，以及精简生成的函数调用代码，进一步减小了构建产物的体积。
+
+在 [benchmark](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467) 中，生产构建的产物体积**减少了 3.8%**。gzip 压缩后，总体积**减少了 1.5%**。
+
+![react-dashboard 生产构建产物体积减少 3.8%，gzip 压缩后减少 1.5%](https://assets.rspack.rs/rspack/assets/rspack-v2-4-bundle-size.svg)
+
+### Tree shaking \{#tree-shaking}
+
+Rspack 2.4 可以更准确地判断你使用了哪些导出。例如，下面的代码用 `Icons[key]` 访问图标。通过常量传播，Rspack 在构建时就能确定 `key` 的值是 `'Bolt'`。因此，Rspack 只需将 `Bolt` 标记为已使用，就可以从产物中移除其他未使用的导出。
+
+```js
+import * as Icons from './icons';
+
+const key = 'Bolt';
+render(Icons[key]);
+```
+
+此前，Rspack 会保守地认为读取对象属性可能产生副作用。因此，即使一个模块的所有导出都未被使用，它仍可能被保留在构建产物中。
+
+在下面的例子中，`Icons` 是一个 ESM 命名空间。Rspack 现在可以判断，读取 `Icons['Bolt']` 这样的已知属性没有副作用。如果没有其他模块使用这里导出的 `Bolt`，且当前模块没有其他副作用，Rspack 就可以安全地移除整个模块。
+
+```js
+import * as Icons from './icons';
+const Bolt = Icons['Bolt'];
+export { Bolt };
+```
+
+通过动态导入获取命名空间时，Rspack 也能追踪你实际使用的导出。
+
+```js
+const { ns } = await import('./barrel.js');
+ns.used(); // 只会将 used 视为已使用，其他未使用的导出会被移除
+```
+
+### 默认启用 compact-hashed ID \{#compact-hashed-ids}
+
+从 Rspack 2.4 起，生产模式下的 `optimization.chunkIds` 和 `optimization.moduleIds` 默认使用 `compact-hashed`。
+
+`compact-hashed` 取稳定哈希值的最短可用前缀作为 ID，既能减小产物体积，也有利于长期缓存。
+
+```js
+// 优化前（deterministic）
+var __webpack_modules__ = {
+  353(module, exports, __webpack_require__) {
+    var style = __webpack_require__(711);
+    var dep = __webpack_require__(784);
+  },
+};
+
+// 优化后（compact-hashed，2.4 默认）
+var __webpack_modules__ = {
+  i(module, exports, __webpack_require__) {
+    var style = __webpack_require__('E');
+    var dep = __webpack_require__('x');
+  },
+};
+```
+
+升级后，ID 和包含 `[id]` 的文件名可能会变。如果项目依赖数字 ID，可以切回 `deterministic`。
+
+```js filename="rspack.config.mjs"
+export default {
+  optimization: {
+    chunkIds: 'deterministic',
+    moduleIds: 'deterministic',
+  },
+};
+```
+
+### 更精简的函数调用代码 \{#smaller-function-calls}
+
+打包后的 JavaScript 代码中，经常可以看到 `(0, mod.fn)()` 这样的函数调用。看似多余的 `(0, ...)` 是为了避免因将 `mod` 作为函数的 `this` 而改变原有的执行行为。
+
+Rspack 2.4 会分析 ESM 和 CommonJS 模块导出的函数。如果确认函数不依赖 `this`，就可以直接生成更简短的 `mod.fn()`。
+
+这项优化对 React 应用尤其有效，因为大量的 `jsx()` 和 Hook 调用都可以从中受益。
+
+```js
+// 输入
+import { useState } from 'react'; // CommonJS
+import { jsx } from 'react/jsx-runtime'; // CommonJS
+import { format } from './utils'; // ESM
+
+const [count] = useState(0);
+jsx('span', { children: format(count) });
+
+// 优化前
+const [count] = (0, react.useState)(0);
+(0, jsx_runtime.jsx)('span', { children: (0, utils.format)(count) });
+
+// 优化后
+const [count] = react.useState(0);
+jsx_runtime.jsx('span', { children: utils.format(count) });
+```
+
+以 Kibana 为例，这项优化精简了超过 36 万处函数调用，使压缩后的 JavaScript 体积减少了约 **1.35 MiB**。
+
+| 项目    |    精简的调用数 | JS 压缩后减少的体积 |
+| ------- | --------------: | ------------------: |
+| Grafana |  91,953 (86.5%) |       **350.3 KiB** |
+| Sentry  | 214,632 (96.1%) |       **833.3 KiB** |
+| Kibana  | 360,737 (94.1%) |     **1,387.2 KiB** |
+
+## 新特性 \{#new-features}
+
+### 控制规则匹配 \{#rules-as}
+
+Rspack 会依次检查文件路径是否匹配 `module.rules` 中的各条规则。有时，你希望后续规则按另一种扩展名来匹配这个文件。
+
+现在你可以通过实验性选项 [`module.rules[].as`](/zh/config/module-rules#rulesas) 指定一个虚拟路径，用于匹配后续规则和嵌套规则。这个路径只影响规则匹配。Rspack 仍然读取原始文件，loader 拿到的资源路径也保持不变。
+
+1. **避免意外匹配后续规则**。假设你想用 `import raw from './example.js' with { type: 'raw' }` 导入源码用于展示。在匹配路径末尾加上 `.raw`，后续规则看到的就是 `example.js.raw`。这样，下面的 `.js` 规则就不会再转换这段源码。
+
+```js filename="rspack.config.mjs"
+export default {
+  module: {
+    rules: [
+      {
+        test: /\.js$/,
+        with: { type: 'raw' },
+        type: 'asset/source',
+        // 加上虚拟后缀，避免继续命中下方的 .js 规则而被意外转换
+        as: '[resource-path].raw',
+      },
+      {
+        test: /\.js$/,
+        loader: 'builtin:swc-loader',
+        options: {
+          jsc: { experimental: { keepImportAttributes: true } },
+        },
+      },
+    ],
+  },
+};
+```
+
+2. **复用已有的编译规则**。`@mdx-js/loader` 将 `example.mdx` 转成 JavaScript 后，你可能还想用 SWC 处理它。设置 `as: '[resource-path].js'` 后，`[resource-path]` 会替换为当前匹配路径。后续规则就能按 `example.mdx.js` 匹配这个文件，直接复用已有的 `.js` 规则。
+
+```js filename="rspack.config.mjs"
+export default {
+  module: {
+    rules: [
+      {
+        test: /\.mdx?$/,
+        enforce: 'pre',
+        loader: '@mdx-js/loader',
+        // 加上 .js 虚拟后缀，直接复用下方的 .js 规则，避免重复配置 swc-loader
+        as: '[resource-path].js',
+      },
+      {
+        test: /\.js$/,
+        loader: 'builtin:swc-loader',
+        options: {
+          jsc: { target: 'es2017' },
+        },
+      },
+    ],
+  },
+};
+```
+
+详情及更多示例请参考 [`module.rules[].as` 文档](/zh/config/module-rules#rulesas)。
+
+### 按资源类型配置 `devtool` 数组 \{#devtool-arrays}
+
+[`devtool`](/zh/config/devtool) 现支持数组写法，通过 `{ type, use }` 条目（`type` 支持 `'javascript'`、`'css'` 或 `'all'`）为 JavaScript 和内置 CSS 资源分别指定不同的 source map 模式：
+
+```js filename="rspack.config.mjs"
+export default {
+  devtool: [
+    { type: 'javascript', use: 'source-map' },
+    { type: 'css', use: 'cheap-module-source-map' },
+  ],
+};
+```
+
+如果只需要为 JavaScript 生成 source map 而跳过 CSS，只需配置单条 `{ type: 'javascript', use: 'source-map' }` 即可。
+
+### `nativeWatcher` 支持轮询和软链接 \{#rspack-watcher}
+
+`nativeWatcher` 是 Rspack 用 Rust 实现的文件监听器，对标 [Watchpack](https://github.com/webpack/watchpack)。它目前仍处于实验阶段，将 [`experiments.nativeWatcher`](/zh/config/experiments#experimentsnativewatcher) 设为 `true` 即可试用。
+
+在 Rspack 2.4 中，我们重构了 `nativeWatcher`，让它在使用文件系统通知或定时轮询时都能跟踪软链接。至此，`nativeWatcher` 已支持 Rspack 的全部文件监听选项。
+
+- **[轮询文件变化](/zh/config/watch#watchoptionspoll)**。在某些 Docker 挂载目录或 NFS 等网络文件系统中，文件变更通知可能不可靠。这时可以改用轮询。例如，将 `watchOptions.poll` 设为 `1000`，Rspack 就会每秒检查一次文件变化。
+- **[跟踪软链接](/zh/config/watch#watchoptionsfollowsymlinks)**。如果需要监听软链接本身或其指向的目录，可以开启 `followSymlinks`。
+
+我们在 Linux 上对四个不同规模的 React 项目进行了 [HMR 性能测试](https://github.com/stormslowly/build-tools-performance/actions/runs/52424415301)，测量从修改文件到浏览器执行新代码的时间。与 Watchpack 相比，`nativeWatcher` 将端到端 HMR 耗时缩短了 **9.7%～18.1%**。其中，React Dashboard 的 HMR 耗时从 47 ms 降至 38.5 ms。
+
+## 提升 HMR 稳定性 \{#improved-hmr-reliability}
+
+我们改进了模块热替换（HMR）运行时，减少了开发过程中的整页刷新，让页面更好地保留当前状态。这些改进也让懒编译更加稳定。
+
+- **减少不必要的热更新。** 修改一个模块可能会改变分包方式，导致其他模块生成的代码也跟着变化。现在，Rspack 会尽量保持这些模块的运行时代码不变，避免触发额外的热更新。
+- **在热更新前加载新增依赖。** 如果分包方式发生变化，更新后的代码可能会依赖新的 chunk。Rspack 会先加载这些 chunk，再应用热更新，确保新代码能访问所需的模块。
+- **避免混用不同版本的 chunk。** 如果 `import()` 和热更新同时发生，浏览器可能会加载到另一次构建生成的 chunk。检测到版本不一致时，Rspack 会尝试同步到最新的构建版本，并重新加载这个 chunk。
+
+## 其他改进 \{#other-improvements}
+
+- Rspack 2.4 的[内存缓存和持久化缓存](/zh/config/cache)都已默认使用新版后端，升级时可移除 `experiments.newCache` 配置。
+- 在原生平台上，Rspack 现在默认由 Rust 直接将构建产物写入磁盘，无需等待 Node.js 主线程空闲。
+
+## 生态 \{#ecosystem}
+
+伴随 Rspack 2.4 的发布，Rstack 生态中的 Rsbuild、Rslib、Rstest 和 Rspress 也带来了以下更新。
+
+### Rsbuild
+
+#### 内置 CSS 支持 \{#rsbuild-builtin-css}
+
+Rsbuild 2.4 新增了 [内置 CSS 支持](https://rsbuild.rs/zh/config/css)。
+
+过去，Rsbuild 默认使用 JavaScript 实现的 `css-loader` 来处理 CSS 文件。现在，你可以通过一行配置启用 Rspack 内置的 Rust CSS 实现，减少 CSS 解析和转换的开销：
+
+```ts filename="rsbuild.config.ts"
+export default {
+  css: true,
+};
+```
+
+#### Solid 2 支持 \{#solid-2}
+
+随着 Solid 2.0 发布，我们也发布了 [`@rsbuild/plugin-solid`](https://github.com/rstackjs/rsbuild-plugin-solid) 2.0 版本，默认使用 Solid 的 Rust 编译器，JSX 编译速度相比 Babel 实现提升了 **10–20 倍**。
+
+使用 Solid 2 的项目也不再需要配置 Babel 插件：
+
+```diff filename="rsbuild.config.ts"
+  import { defineConfig } from '@rsbuild/core';
+- import { pluginBabel } from '@rsbuild/plugin-babel';
+  import { pluginSolid } from '@rsbuild/plugin-solid';
+
+  export default defineConfig({
+    plugins: [
+-     pluginBabel({ include: /\.(?:jsx|tsx)$/ }),
+      pluginSolid(),
+    ],
+  });
+```
+
+我们还发布了独立的 [`solid-loader`](https://www.npmjs.com/package/solid-loader)，它是 `@rsbuild/plugin-solid` 的底层实现。如果你直接使用 Rspack 构建项目，也可以通过 `solid-loader` 接入 Solid 2。
+
+#### 全栈应用部署 \{#full-stack-deployment}
+
+[Nitro](https://nitro.build/docs/rsbuild) 现已支持 Rsbuild。Nitro 是一个 JavaScript 服务端框架，提供了 API 路由、服务端渲染（SSR）和 WebSocket 等能力。
+
+通过 `nitro/rsbuild` 插件，你可以在同一个 Rsbuild 项目中开发和构建前后端代码，也可以在已有的 [TanStack Start 应用中集成 Nitro](https://nitro.build/examples/rsbuild-ssr-tss-react)。借助 Nitro 内置的[部署预设](https://nitro.build/deploy)，你可以将应用部署到 Node.js、Cloudflare Workers、Vercel 和 Netlify 等平台。
+
+```ts filename="rsbuild.config.ts"
+import { defineConfig } from '@rsbuild/core';
+import { nitro } from 'nitro/rsbuild';
+
+export default defineConfig({
+  plugins: [nitro()],
+});
+```
+
+如果你使用 Cloudflare Workers，也可以尝试社区提供的 [rsbuild-plugin-cloudflare](https://github.com/james-elicx/rsbuild-plugin-cloudflare) 插件。它支持在本地开发和预览时使用 Cloudflare Workers 的运行时 `workerd`，并生成可直接部署到 Cloudflare 的构建产物。
+
+### Rslib
+
+Rslib 1.1 发布，主要更新如下：
+
+- **自动生成包导出**：设置 `exports: true`，即可根据构建产物生成 `package.json` 中的 `exports` 字段。
+- **新的运行时产物格式**：默认启用 `runtimeMode: 'rspack'`，便于下游打包工具移除未使用的运行时代码。
+- **更快的声明文件解析**：引入 SWC Next，安装体积减少约 10%，导入路径重写耗时缩短约 60%–70%。
+
+详情请查看 [Rslib 1.1 发布博客](https://rslib.rs/zh/blog/v1-1)。
+
+### Rstest
+
+Rstest 1.0 发布，核心测试能力、JavaScript API 和 Reporter API 正式进入稳定阶段。
+
+- **更快、更省内存**：把依赖分析与环境预打包前移到构建阶段。在[实际项目](https://rstest.rs/zh/blog/announcing-1-0#real-world-adoption)中，Redpanda Console 集成测试耗时减少 **72%**，Khan Academy Perseus 从 Jest 迁移后测试耗时减少 **30%–47%**。
+- **复用已有构建配置**：通过适配器直接继承 Rsbuild、Rslib、Rspack 或自定义工具链配置，减少重复维护。
+- **覆盖完整测试链路**：同一套配置覆盖 Node.js、DOM、真实浏览器组件测试、Module Federation 与 Playwright E2E。
+- **1.0 稳定化与提速减内存**：稳定 Reporter API 与 JavaScript API，相比 0.12.6 多项典型场景耗时再降 5%–16%，jsdom 峰值内存降幅超 30%。
+
+详情请查看 [Rstest 1.0 发布博客](https://rstest.rs/zh/blog/announcing-1-0)。
+
+### Rspress
+
+Rspress 2.2 发布，支持通过 `filename` 在代码块顶部显示文件图标，并通过 `image.addDimensions` 减少图片加载引起的页面抖动。
+
+![Rspress 2.2 更新亮点，包括代码块文件图标和构建时自动补全图片宽高](https://assets.rspack.rs/rspress/assets/rspress-highlights-v2-2.png)
+
+详情请查看 [Rspress 2.2 发布博客](https://rspress.rs/zh/blog/rspress-v2-2)。

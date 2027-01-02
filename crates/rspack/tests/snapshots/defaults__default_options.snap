@@ -690,7 +690,7 @@ CompilerOptions {
                                 mimetype: Some(
                                     RuleSetConditionWithEmpty {
                                         condition: "application/node",
-                                        match_when_empty: OnceCell {
+                                        empty_match_cache: OnceCell {
                                             value: None,
                                         },
                                     },
@@ -748,7 +748,7 @@ CompilerOptions {
                                 mimetype: Some(
                                     RuleSetConditionWithEmpty {
                                         condition: "application/json",
-                                        match_when_empty: OnceCell {
+                                        empty_match_cache: OnceCell {
                                             value: None,
                                         },
                                     },
@@ -813,7 +813,7 @@ CompilerOptions {
                                     {
                                         "type": RuleSetConditionWithEmpty {
                                             condition: "module",
-                                            match_when_empty: OnceCell {
+                                            empty_match_cache: OnceCell {
                                                 value: None,
                                             },
                                         },
@@ -878,7 +878,7 @@ CompilerOptions {
                                     {
                                         "type": RuleSetConditionWithEmpty {
                                             condition: "commonjs",
-                                            match_when_empty: OnceCell {
+                                            empty_match_cache: OnceCell {
                                                 value: None,
                                             },
                                         },
@@ -917,7 +917,7 @@ CompilerOptions {
                                             ),
                                             not: None,
                                         },
-                                        match_when_empty: OnceCell {
+                                        empty_match_cache: OnceCell {
                                             value: None,
                                         },
                                     },
@@ -954,7 +954,7 @@ CompilerOptions {
                                                 {
                                                     "type": RuleSetConditionWithEmpty {
                                                         condition: "module",
-                                                        match_when_empty: OnceCell {
+                                                        empty_match_cache: OnceCell {
                                                             value: None,
                                                         },
                                                     },
@@ -1017,7 +1017,7 @@ CompilerOptions {
                                                 {
                                                     "type": RuleSetConditionWithEmpty {
                                                         condition: "module",
-                                                        match_when_empty: OnceCell {
+                                                        empty_match_cache: OnceCell {
                                                             value: None,
                                                         },
                                                     },
@@ -1045,7 +1045,7 @@ CompilerOptions {
                                 mimetype: Some(
                                     RuleSetConditionWithEmpty {
                                         condition: "application/wasm",
-                                        match_when_empty: OnceCell {
+                                        empty_match_cache: OnceCell {
                                             value: None,
                                         },
                                     },
@@ -1078,7 +1078,7 @@ CompilerOptions {
                                             scheme: Some(
                                                 RuleSetConditionWithEmpty {
                                                     condition: "data",
-                                                    match_when_empty: OnceCell {
+                                                    empty_match_cache: OnceCell {
                                                         value: None,
                                                     },
                                                 },
@@ -1159,7 +1159,7 @@ CompilerOptions {
                                     {
                                         "type": RuleSetConditionWithEmpty {
                                             condition: "json",
-                                            match_when_empty: OnceCell {
+                                            empty_match_cache: OnceCell {
                                                 value: None,
                                             },
                                         },

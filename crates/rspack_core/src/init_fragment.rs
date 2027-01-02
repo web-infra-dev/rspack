@@ -20,7 +20,7 @@ use rustc_hash::FxHasher;
 
 use crate::{
   ExportsArgument, GenerateContext, ModuleCodeTemplate, RuntimeCondition, RuntimeGlobals,
-  merge_runtime,
+  RuntimeNames,
 };
 
 pub struct InitFragmentContents {
@@ -242,7 +242,10 @@ pub trait InitFragmentRenderContext {
 }
 
 #[cacheable_dyn]
-pub trait InitFragment: IntoAny + RspackHash + DynClone + Debug + Sync + Send {
+pub trait InitFragment: IntoAny + DynClone + Debug + Sync + Send {
+  /// Only chunk fragments are hashed as code generation metadata.
+  fn update_hash(&self, names: &RuntimeNames, state: &mut RspackHasher);
+
   fn is_unconditional_esm_import(&self) -> bool {
     false
   }
@@ -366,7 +369,7 @@ pub type ChunkInitFragments = Vec<BoxChunkInitFragment>;
 impl InitFragmentRenderContext for GenerateContext<'_> {
   fn runtime_condition_expression(&mut self, runtime_condition: &RuntimeCondition) -> String {
     self.runtime_template.runtime_condition_expression(
-      &self.compilation.build_chunk_graph_artifact.chunk_graph,
+      self.compilation,
       Some(runtime_condition),
       self.runtime,
     )
@@ -427,6 +430,10 @@ impl NormalInitFragment {
 
 #[cacheable_dyn]
 impl InitFragment for NormalInitFragment {
+  fn update_hash(&self, _names: &RuntimeNames, state: &mut RspackHasher) {
+    self.hash(state);
+  }
+
   fn contents(
     self: Box<Self>,
     _context: &mut dyn InitFragmentRenderContext,
@@ -502,6 +509,10 @@ impl ESMExportInitFragment {
 
 #[cacheable_dyn]
 impl InitFragment for ESMExportInitFragment {
+  fn update_hash(&self, _names: &RuntimeNames, state: &mut RspackHasher) {
+    self.hash(state);
+  }
+
   fn contents(
     mut self: Box<Self>,
     context: &mut dyn InitFragmentRenderContext,
@@ -621,16 +632,14 @@ impl AwaitDependenciesInitFragment {
   }
 }
 
-impl RspackHash for AwaitDependenciesInitFragment {
-  fn hash(&self, state: &mut RspackHasher) {
+#[cacheable_dyn]
+impl InitFragment for AwaitDependenciesInitFragment {
+  fn update_hash(&self, _names: &RuntimeNames, state: &mut RspackHasher) {
     for promise in &self.promises {
       promise.hash(state);
     }
   }
-}
 
-#[cacheable_dyn]
-impl InitFragment for AwaitDependenciesInitFragment {
   fn contents(
     self: Box<Self>,
     _context: &mut dyn InitFragmentRenderContext,
@@ -673,7 +682,7 @@ impl InitFragment for AwaitDependenciesInitFragment {
 }
 
 #[cacheable]
-#[derive(Debug, Clone, rspack_hash::RspackHash)]
+#[derive(Debug, Clone)]
 pub struct ConditionalInitFragment {
   content: String,
   stage: InitFragmentStage,
@@ -707,19 +716,36 @@ impl ConditionalInitFragment {
   }
 
   pub fn merge(&mut self, other: Self) {
-    match (&self.runtime_condition, &other.runtime_condition) {
+    match (&mut self.runtime_condition, &other.runtime_condition) {
       (RuntimeCondition::Boolean(true), _) => {}
       (_, RuntimeCondition::Boolean(true)) | (RuntimeCondition::Boolean(false), _) => *self = other,
       (_, RuntimeCondition::Boolean(false)) => {}
-      (RuntimeCondition::Spec(a), RuntimeCondition::Spec(b)) => {
-        self.runtime_condition = RuntimeCondition::Spec(merge_runtime(a, b));
-      }
+      (RuntimeCondition::Spec(a), RuntimeCondition::Spec(b)) => a.extend(b),
     }
   }
 }
 
 #[cacheable_dyn]
 impl InitFragment for ConditionalInitFragment {
+  fn update_hash(&self, names: &RuntimeNames, state: &mut RspackHasher) {
+    // Preserve the derived field encoding while resolving runtime IDs by name.
+    state.write(b"{content:");
+    self.content.hash(state);
+    state.write(b",stage:");
+    self.stage.hash(state);
+    state.write(b",position:");
+    self.position.hash(state);
+    state.write(b",key:");
+    self.key.hash(state);
+    if let Some(end_content) = &self.end_content {
+      state.write(b",end_content:");
+      end_content.hash(state);
+    }
+    state.write(b",runtime_condition:");
+    self.runtime_condition.update_hash(names, state);
+    state.write(b"}");
+  }
+
   fn is_unconditional_esm_import(&self) -> bool {
     matches!(self.runtime_condition, RuntimeCondition::Boolean(true))
   }
@@ -772,7 +798,7 @@ impl InitFragment for ConditionalInitFragment {
 }
 
 #[cacheable]
-#[derive(Debug, Clone, rspack_hash::RspackHash)]
+#[derive(Debug, Clone)]
 pub struct DefaultInteropInitFragment {
   import_var: String,
   fragment: ConditionalInitFragment,
@@ -806,6 +832,14 @@ impl DefaultInteropInitFragment {
 
 #[cacheable_dyn]
 impl InitFragment for DefaultInteropInitFragment {
+  fn update_hash(&self, names: &RuntimeNames, state: &mut RspackHasher) {
+    state.write(b"{import_var:");
+    self.import_var.hash(state);
+    state.write(b",fragment:");
+    self.fragment.update_hash(names, state);
+    state.write(b"}");
+  }
+
   fn contents(
     self: Box<Self>,
     context: &mut dyn InitFragmentRenderContext,
@@ -949,6 +983,10 @@ impl ExternalModuleInitFragment {
 
 #[cacheable_dyn]
 impl InitFragment for ExternalModuleInitFragment {
+  fn update_hash(&self, _names: &RuntimeNames, state: &mut RspackHasher) {
+    self.hash(state);
+  }
+
   fn contents(
     self: Box<Self>,
     _context: &mut dyn InitFragmentRenderContext,

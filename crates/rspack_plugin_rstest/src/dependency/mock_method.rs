@@ -104,9 +104,8 @@ impl MockMethodDependency {
   }
 
   fn hoist_id(&self, context: &str, module_identifier: ModuleIdentifier) -> String {
-    let normalized = make_paths_relative(context, module_identifier.as_str());
     let mut hasher = FxHasher::default();
-    normalized.hash(&mut hasher);
+    make_paths_relative(context, module_identifier.as_str()).hash(&mut hasher);
     format!(
       "{:016x}-{}-{}",
       hasher.finish(),

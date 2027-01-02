@@ -7,7 +7,7 @@ mod plugin;
 mod rsc_transforms;
 mod transformer;
 
-use std::{borrow::Cow, cell::RefCell, default::Default, rc::Rc, sync::Arc};
+use std::{cell::RefCell, default::Default, rc::Rc, sync::Arc};
 
 use isolated_dts::{handle_isolated_dts_diagnostics, set_build_info};
 use options::SwcCompilerOptionsWithAdditional;
@@ -17,7 +17,7 @@ use rspack_core::{COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY, Mode, Module, RscMet
 use rspack_error::{Diagnostic, Error, Result, SerdeResultToRspackResultExt};
 use rspack_hash::RspackHasher;
 use rspack_javascript_compiler::{JavaScriptCompiler, TransformOutput};
-use rspack_loader_runner::{Identifier, Loader, LoaderContext};
+use rspack_loader_runner::{Loader, LoaderContext, LoaderRequest};
 use rspack_paths::{Utf8Path as Path, Utf8PathExt};
 pub use rspack_workspace::rspack_swc_core_version;
 use swc_config::{merge::Merge, types::MergingOption};
@@ -34,24 +34,16 @@ use crate::{
 
 #[derive(Debug)]
 pub struct SwcLoader {
-  request: Identifier,
+  request: LoaderRequest,
   options_with_additional: Arc<SwcCompilerOptionsWithAdditional>,
 }
 
 impl SwcLoader {
-  pub fn new(raw_options: &str) -> Result<Self, serde_json::Error> {
+  pub fn new(request: &str, raw_options: &str) -> Result<Self, serde_json::Error> {
     Ok(Self {
-      request: SWC_LOADER_REQUEST.into(),
+      request: LoaderRequest::builtin(request),
       options_with_additional: Arc::new(raw_options.try_into()?),
     })
-  }
-
-  /// Panics:
-  /// Panics if `request` passed in is not starting with `builtin:swc-loader`.
-  pub fn with_request(mut self, request: Identifier) -> Self {
-    assert!(request.starts_with(SWC_LOADER_REQUEST));
-    self.request = request;
-    self
   }
 
   fn loader_impl(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
@@ -77,10 +69,12 @@ impl SwcLoader {
           "failed to parse builtin:swc-loader options",
         )?
       {
-        swc_options.config.jsc = resource_specific_jsc;
+        swc_options.config.jsc = resource_specific_jsc.clone();
       }
 
-      if swc_options.config.jsc.transform.as_ref().is_some() {
+      if let Some(transform) = swc_options.config.jsc.transform.as_ref()
+        && transform.react.development.is_none()
+      {
         let mut transform = TransformConfig::default();
         transform.react.development =
           Some(Mode::is_development(&loader_context.context.options().mode));
@@ -90,9 +84,6 @@ impl SwcLoader {
           .transform
           .merge(MergingOption::from(Some(transform)));
       }
-
-      swc_options.filename = resource_path.as_str().to_string();
-      swc_options.source_file_name = Some(resource_path.as_str().to_string());
 
       if swc_options.config.jsc.target.is_some() && swc_options.config.env.is_some() {
         loader_context.emit_diagnostic(
@@ -283,13 +274,12 @@ impl SwcLoader {
     // When compiling target modules, SWC retrieves the source map via sourceMapUrl.
     // The sources paths in the source map are relative to the target module. We need to resolve these paths
     // to absolute paths using the resource path to avoid incorrect project path references.
-    if let (Some(map), Some(resource_dir)) = (
-      map.as_mut(),
-      loader_context.resource_path().and_then(Path::parent),
-    ) && map
-      .sources()
-      .iter()
-      .any(|source| Path::new(source.as_str()).is_relative())
+    if let Some(map) = map.as_mut()
+      && map
+        .sources()
+        .iter()
+        .any(|source| Path::new(source.as_str()).is_relative())
+      && let Some(resource_dir) = loader_context.resource_path().and_then(Path::parent)
     {
       map.set_sources(
         map
@@ -327,8 +317,8 @@ pub const SWC_LOADER_REQUEST: &str = "builtin:swc-loader";
 
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for SwcLoader {
-  fn request(&self) -> Cow<'_, str> {
-    Cow::Borrowed(self.request.as_str())
+  fn request(&self) -> &LoaderRequest {
+    &self.request
   }
 
   fn etag(&self, context: &RunnerContext, hasher: &mut RspackHasher) {

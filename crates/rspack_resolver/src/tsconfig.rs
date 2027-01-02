@@ -220,15 +220,14 @@ impl TsConfig {
         let mut best_paths = None;
 
         for (key, paths) in paths_map {
-          if let Some((prefix, suffix)) = key.split_once('*') {
-            if (best_paths.is_none() || prefix.len() > longest_prefix_length)
-              && specifier.starts_with(prefix)
-              && specifier.ends_with(suffix)
-            {
-              longest_prefix_length = prefix.len();
-              longest_suffix_length = suffix.len();
-              best_paths = Some(paths);
-            }
+          if let Some((prefix, suffix)) = key.split_once('*')
+            && (best_paths.is_none() || prefix.len() > longest_prefix_length)
+            && specifier.starts_with(prefix)
+            && specifier.ends_with(suffix)
+          {
+            longest_prefix_length = prefix.len();
+            longest_suffix_length = suffix.len();
+            best_paths = Some(paths);
           }
         }
 

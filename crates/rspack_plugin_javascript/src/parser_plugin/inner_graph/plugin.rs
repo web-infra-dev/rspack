@@ -122,7 +122,7 @@ impl InnerGraphParserPlugin {
       .enumerate()
       .filter_map(|(index, symbol)| symbol.graph.is_some().then_some(index))
       .collect::<smallvec::SmallVec<[_; 8]>>();
-    let mut processed = std::iter::repeat_with(HashSet::default)
+    let mut processed = std::iter::repeat_with(rspack_collections::SsoHashSet::default)
       .take(state.symbols.len())
       .collect::<Vec<_>>();
     // Reuse a drained source set as the next propagation buffer.
@@ -145,7 +145,10 @@ impl InnerGraphParserPlugin {
           let Some(InnerGraphMapValue::Set(mut names)) = state.symbols[key].graph.take() else {
             unreachable!("checked Set value before removing inner graph entry")
           };
-          already_processed.extend(names.iter().cloned());
+          already_processed.extend(names.iter().filter_map(|item| match item {
+            InnerGraphMapSetValue::TopLevel(symbol) => Some(*symbol),
+            InnerGraphMapSetValue::Str(_) => None,
+          }));
           for name in names.drain() {
             match name {
               InnerGraphMapSetValue::Str(v) => {
@@ -165,17 +168,13 @@ impl InnerGraphParserPlugin {
                   }
                   Some(InnerGraphMapValue::Set(item_value)) => {
                     for i in item_value {
-                      if matches!(i, InnerGraphMapSetValue::TopLevel(value) if value.index() == key)
-                      {
-                        continue;
-                      }
-                      if already_processed.contains(i) {
-                        continue;
-                      }
-                      new_set.insert(i.clone());
-                      if matches!(i, InnerGraphMapSetValue::TopLevel(_)) {
+                      if let InnerGraphMapSetValue::TopLevel(value) = i {
+                        if value.index() == key || already_processed.contains(value) {
+                          continue;
+                        }
                         is_terminal = false;
                       }
+                      new_set.insert(i.clone());
                     }
                   }
                   _ => {}
@@ -235,18 +234,18 @@ impl InnerGraphParserPlugin {
       let used_by_exports = if let Some(usage) = usage {
         match usage {
           InnerGraphMapValue::Set(set) => {
-            let mut finalized_set = HashSet::default();
+            let mut export_names = Vec::new();
             for item in set {
               match item {
                 InnerGraphMapSetValue::TopLevel(dep_symbol) => {
                   deferred_pure_checks.extend_from_slice(checks(dep_symbol.index()));
                 }
                 InnerGraphMapSetValue::Str(export_name) => {
-                  finalized_set.insert(export_name.clone());
+                  export_names.push(export_name.clone());
                 }
               }
             }
-            UsedByExports::set(finalized_set)
+            UsedByExports::set(export_names)
           }
           InnerGraphMapValue::True => UsedByExports::bool(true),
           InnerGraphMapValue::Nil => UsedByExports::bool(false),
@@ -335,6 +334,11 @@ impl InnerGraphParserPlugin {
           };
           if let Some(dep) = dep.downcast_mut::<ESMImportSpecifierDependency>() {
             dep.set_used_by_exports(Some(used_by_exports));
+          }
+        }
+        InnerGraphUsageOperation::DestructuredDefault(dep_idx) => {
+          if let Some(dep) = dependencies[dep_idx].downcast_mut::<ESMImportSpecifierDependency>() {
+            dep.set_destructured_default_usage(used_by_exports);
           }
         }
         InnerGraphUsageOperation::URLDependency(dep_idx) => {

@@ -104,8 +104,8 @@ impl Module for RemoteModule {
     Some(self.lib_ident.as_str().into())
   }
 
-  fn name_for_condition(&self) -> Option<Box<str>> {
-    Some(self.request.as_str().into())
+  fn name_for_condition(&self) -> Option<&str> {
+    Some(self.request.as_str())
   }
 
   fn get_exports_type(

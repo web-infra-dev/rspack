@@ -332,6 +332,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     callee_members: &[Atom],
     call_expr: CallExpression,
     members: &[Atom],
+    members_optionals: &[bool],
     member_ranges: &[Span],
     for_name: &str,
   ) -> Option<bool> {
@@ -346,6 +347,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
         callee_members,
         call_expr,
         members,
+        members_optionals,
         member_ranges,
         for_name
       )
@@ -360,6 +362,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     callee_members: &[Atom],
     inner_call_expr: CallExpression,
     members: &[Atom],
+    members_optionals: &[bool],
     member_ranges: &[Span],
     for_name: &str,
   ) -> Option<bool> {
@@ -374,6 +377,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
         callee_members,
         inner_call_expr,
         members,
+        members_optionals,
         member_ranges,
         for_name
       )

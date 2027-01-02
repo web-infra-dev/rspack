@@ -48,7 +48,7 @@ use crate::{
   ModuleReferenceOptions, ModuleStaticCache, ModuleType, NAMESPACE_OBJECT_EXPORT, NormalModule,
   Resolve, RuntimeCondition, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType,
   URLStaticMode, UsageState, UsedName, UsedNameItem, UsedNamePath, analyze_module_scope_inner,
-  escape_identifier, fast_set, filter_runtime, get_runtime_key, merge_runtime_condition,
+  escape_identifier, fast_set, filter_runtime, merge_runtime_condition,
   merge_runtime_condition_non_false, module_update_hash, property_access,
   render_make_deferred_namespace_mode_from_exports_type, reserved_names::RESERVED_NAMES_ATOM_SET,
   subtract_runtime_condition, to_normal_comment, utils::SourceSizeCache,
@@ -934,12 +934,7 @@ impl Module for ConcatenatedModule {
     let runtime = if let Some(self_runtime) = &self.runtime
       && let Some(runtime) = runtime
     {
-      Some(Cow::Owned(
-        runtime
-          .intersection(self_runtime)
-          .copied()
-          .collect::<RuntimeSpec>(),
-      ))
+      Some(Cow::Owned(runtime.intersect(self_runtime)))
     } else {
       runtime.map(Cow::Borrowed)
     };
@@ -1076,14 +1071,7 @@ impl Module for ConcatenatedModule {
                     .insert(ns_import, internal_ns_import.clone());
                 } else {
                   let new_name = if name_allocator.contains(&ns_import) {
-                    name_allocator.find_new_name(
-                      concatenation_context
-                        .escaped_names
-                        .get(&ns_import)
-                        .expect("should have escaped name")
-                        .as_ref(),
-                      &[],
-                    )
+                    name_allocator.find_new_name(&escape_name_atom_ref(&ns_import), &[])
                   } else {
                     name_allocator.insert(ns_import.clone());
                     ns_import.clone()
@@ -1191,9 +1179,8 @@ impl Module for ConcatenatedModule {
     // Move it off the critical path once naming is complete.
     drop(name_allocator);
 
-    // The escaped naming maps can retain a large amount of temporary state.
+    // The naming maps can retain a large amount of temporary state.
     // Move them off the critical path once naming is complete.
-    fast_set(&mut concatenation_context.escaped_names, HashMap::default());
     fast_set(
       &mut concatenation_context.source_identifiers,
       HashMap::default(),
@@ -1250,7 +1237,7 @@ impl Module for ConcatenatedModule {
             self.get_final_name(
               &binding_resolver,
               referenced_info_id,
-              match_info.ids.clone(),
+              Cow::Borrowed(&match_info.ids),
               match_info.deferred_import,
               match_info.call,
               !match_info.direct_import || match_info.this_free,
@@ -1343,7 +1330,7 @@ impl Module for ConcatenatedModule {
         let final_name = self.get_final_name(
           &binding_resolver,
           &root_module_id,
-          [name].to_vec(),
+          Cow::Borrowed(&[name]),
           false,
           false,
           false,
@@ -1484,7 +1471,7 @@ impl Module for ConcatenatedModule {
           let final_name = self.get_final_name(
             &binding_resolver,
             &module_info_id,
-            vec![export_info.name().cloned().unwrap_or_else(|| "".into())],
+            Cow::Borrowed(&[export_info.name().cloned().unwrap_or_else(|| "".into())]),
             false,
             false,
             false,
@@ -1634,7 +1621,7 @@ impl Module for ConcatenatedModule {
             )));
 
             let condition = runtime_template.runtime_condition_expression(
-              &compilation.build_chunk_graph_artifact.chunk_graph,
+              compilation,
               Some(&reference_info.runtime_condition),
               runtime,
             );
@@ -1783,12 +1770,7 @@ impl Module for ConcatenatedModule {
     let runtime = if let Some(self_runtime) = &self.runtime
       && let Some(generation_runtime) = generation_runtime
     {
-      Some(Cow::Owned(
-        generation_runtime
-          .intersection(self_runtime)
-          .copied()
-          .collect::<RuntimeSpec>(),
-      ))
+      Some(Cow::Owned(generation_runtime.intersect(self_runtime)))
     } else {
       generation_runtime.map(Cow::Borrowed)
     };
@@ -1848,8 +1830,8 @@ impl Module for ConcatenatedModule {
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
 
-  fn name_for_condition(&self) -> Option<Box<str>> {
-    self.root_module_ctxt.name_for_condition.clone()
+  fn name_for_condition(&self) -> Option<&str> {
+    self.root_module_ctxt.name_for_condition.as_deref()
   }
 
   fn lib_ident(&self, _options: LibIdentOptions) -> Option<Cow<'_, str>> {
@@ -1972,7 +1954,7 @@ impl ConcatenatedModule {
       exports_info_artifact,
     };
     mg_cache.cached_concatenated_module_entries(
-      (self.id, runtime.map(|r| get_runtime_key(r).clone())),
+      (self.id, runtime.map(|r| r.bits().clone())),
       || {
         let root_module = self.root_module_ctxt.id;
         let module_set: IdentifierIndexSet = self.modules.iter().map(|item| item.id).collect();
@@ -2343,7 +2325,7 @@ impl ConcatenatedModule {
     let jsx = module
       .as_ref()
       .downcast_ref::<NormalModule>()
-      .and_then(|normal_module| normal_module.get_parser_options(&compilation.options.module))
+      .and_then(NormalModule::get_parser_options)
       .and_then(|options| {
         options
           .get_javascript()
@@ -2476,7 +2458,7 @@ impl ConcatenatedModule {
     &self,
     binding_resolver: &ConcatenationBindingResolver,
     info: &ModuleIdentifier,
-    export_name: Vec<Atom>,
+    export_name: Cow<'_, [Atom]>,
     dep_deferred: bool,
     as_call: bool,
     call_context: bool,
@@ -2496,7 +2478,7 @@ impl ConcatenatedModule {
     let FinalBindingResult {
       binding,
       interop,
-      needed_namespace_object,
+      needs_namespace_object,
     } = final_binding_result;
 
     let (name, ids, is_property_access) = match &binding {
@@ -2562,7 +2544,7 @@ impl ConcatenatedModule {
       name: reference,
       info_id: binding_info_id,
       interop,
-      needed_namespace_object,
+      needs_namespace_object,
     }
   }
 
@@ -2571,7 +2553,7 @@ impl ConcatenatedModule {
     &self,
     binding_resolver: &ConcatenationBindingResolver,
     info_id: &ModuleIdentifier,
-    export_name: Vec<Atom>,
+    export_name: Cow<'_, [Atom]>,
     as_call: bool,
     dep_deferred: bool,
     strict_esm_module: bool,
@@ -2600,7 +2582,7 @@ impl ConcatenatedModule {
 
     match target {
       ConcatenationBindingTarget::InteropNamespace(kind) => {
-        let needed_namespace_object = info.try_as_concatenated().map(|info| info.module);
+        let needs_namespace_object = matches!(info, ModuleInfo::Concatenated(_));
         let (raw_name, usage) = if is_deferred {
           (
             info.get_deferred_namespace_object_name(),
@@ -2622,10 +2604,10 @@ impl ConcatenatedModule {
           binding: Binding::Raw(RawBinding {
             info_id,
             raw_name: raw_name.cloned().expect("should have raw name"),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
           }),
           interop: Some(usage),
-          needed_namespace_object,
+          needs_namespace_object,
         }
       }
       ConcatenationBindingTarget::InteropDefault => {
@@ -2637,7 +2619,7 @@ impl ConcatenatedModule {
             .expect("should have deferred_name");
           return FinalBindingResult::from_binding(Binding::Raw(RawBinding {
             raw_name: format!("{deferred_name}.a").into(),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
             info_id,
           }));
         }
@@ -2645,7 +2627,7 @@ impl ConcatenatedModule {
           let name = info.as_external().name.as_ref().expect("should have name");
           return FinalBindingResult::from_binding(Binding::Raw(RawBinding {
             raw_name: name.clone(),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
             info_id,
           }));
         }
@@ -2666,11 +2648,11 @@ impl ConcatenatedModule {
         FinalBindingResult {
           binding: Binding::Raw(RawBinding {
             raw_name: default_export.into(),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
             info_id,
           }),
           interop: Some(InteropUsage::DefaultAccess),
-          needed_namespace_object: None,
+          needs_namespace_object: false,
         }
       }
       ConcatenationBindingTarget::EsModule(ids) => {
@@ -2683,7 +2665,7 @@ impl ConcatenatedModule {
       ConcatenationBindingTarget::UnsupportedDefaultImport => {
         FinalBindingResult::from_binding(Binding::Raw(RawBinding {
           raw_name: "/* non-default import from default-exporting module */undefined".into(),
-          ids: export_name.into(),
+          ids: export_name.into_owned().into(),
           info_id,
         }))
       }
@@ -2694,10 +2676,10 @@ impl ConcatenatedModule {
               .namespace_object_name
               .clone()
               .expect("should have namespace_object_name"),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
             info_id: info.module,
           }),
-          needed_namespace_object: Some(info.module),
+          needs_namespace_object: true,
           interop: None,
         },
         ModuleInfo::External(info) => {
@@ -2708,16 +2690,16 @@ impl ConcatenatedModule {
                   .deferred_namespace_object_name
                   .clone()
                   .expect("should have deferred_namespace_object_name"),
-                ids: export_name.into(),
+                ids: export_name.into_owned().into(),
                 info_id: info.module,
               }),
               interop: Some(InteropUsage::DeferredNamespace),
-              needed_namespace_object: None,
+              needs_namespace_object: false,
             };
           }
           FinalBindingResult::from_binding(Binding::Raw(RawBinding {
             raw_name: info.name.clone().expect("should have raw name"),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
             info_id: info.module,
           }))
         }
@@ -2741,7 +2723,7 @@ impl ConcatenatedModule {
               .inlined_value()
               .render(&to_normal_comment(&concat_string!(
                 "inlined export ",
-                property_access(&export_name, 0)
+                property_access(export_name.as_ref(), 0)
               )))
               .into(),
             ids: inlined.suffix_ids().into(),
@@ -2770,7 +2752,7 @@ impl ConcatenatedModule {
             .inlined_value()
             .render(&to_normal_comment(&format!(
               "inlined export {}",
-              property_access(&export_name, 0)
+              property_access(export_name.as_ref(), 0)
             )))
             .into(),
           ids: inlined.suffix_ids().into(),
@@ -2794,7 +2776,7 @@ impl ConcatenatedModule {
               .inlined_value()
               .render(&to_normal_comment(&format!(
                 "inlined export {}",
-                property_access(&export_name, 0)
+                property_access(export_name.as_ref(), 0)
               )))
               .into(),
             ids: inlined.suffix_ids().into(),
@@ -2824,7 +2806,7 @@ impl ConcatenatedModule {
         let binding = match used_name {
           Some(UsedName::Normal(used_name)) => {
             let comment = if used_name.as_slice() != export_name {
-              export_name.as_slice()
+              export_name.as_ref()
             } else {
               &[]
             };
@@ -2860,7 +2842,7 @@ impl ConcatenatedModule {
                 .inlined_value()
                 .render(&to_normal_comment(&concat_string!(
                   "inlined export ",
-                  property_access(&export_name, 0)
+                  property_access(export_name.as_ref(), 0)
                 )))
                 .into(),
               ids: inlined.suffix_ids().into(),
@@ -2903,7 +2885,7 @@ enum InteropUsage {
 struct FinalBindingResult {
   binding: Binding,
   interop: Option<InteropUsage>,
-  needed_namespace_object: Option<ModuleIdentifier>,
+  needs_namespace_object: bool,
 }
 
 impl FinalBindingResult {
@@ -2911,7 +2893,7 @@ impl FinalBindingResult {
     Self {
       binding,
       interop: None,
-      needed_namespace_object: None,
+      needs_namespace_object: false,
     }
   }
 
@@ -2930,7 +2912,7 @@ struct FinalNameResult {
   name: CompactString,
   info_id: Identifier,
   interop: Option<InteropUsage>,
-  needed_namespace_object: Option<ModuleIdentifier>,
+  needs_namespace_object: bool,
 }
 
 impl FinalNameResult {
@@ -2951,10 +2933,8 @@ impl FinalNameResult {
         InteropUsage::DeferredNamespace => info.set_deferred_namespace_object_used(true),
       }
     }
-    if let Some(value) = self.needed_namespace_object
-      && needed_namespace_objects.insert(value)
-    {
-      needed_namespace_objects_queue.push_back(value);
+    if self.needs_namespace_object && needed_namespace_objects.insert(self.info_id) {
+      needed_namespace_objects_queue.push_back(self.info_id);
     }
   }
 }
@@ -2984,29 +2964,33 @@ pub fn ensure_cached_readable_identifier(
   });
 }
 
-pub fn split_readable_identifier(extra_info: &str) -> Vec<Atom> {
-  let extra_info = REGEX.replace_all(extra_info, "");
+pub fn split_readable_identifier(mut path: &str) -> Vec<Atom> {
+  while let Some(rest) = path.strip_prefix("./").or_else(|| path.strip_prefix("../")) {
+    path = rest;
+  }
+  // Cow borrows the first nonempty slice and allocates only
+  // when joining multiple nonempty slices.
+  let mut extra_info = Cow::Borrowed("");
+  let mut start = 0;
+  for m in REGEX.find_iter(path) {
+    extra_info += &path[start..m.start()];
+    start = m.end();
+  }
+  extra_info += &path[start..];
   let mut splitted_info: Vec<Atom> = extra_info
     .split('/')
-    .map(|s| match escape_identifier(s) {
-      Cow::Borrowed(s) => Atom::from(s),
-      Cow::Owned(s) => Atom::from(s),
-    })
+    .map(|s| Atom::from(escape_identifier(s)))
     .collect();
   splitted_info.reverse();
   splitted_info
 }
 
-pub fn escape_name_atom_ref(name: &Atom) -> Atom {
+pub fn escape_name_atom_ref(name: &Atom) -> Cow<'_, str> {
   if name == DEFAULT_EXPORT {
-    return Atom::default();
+    return Cow::Borrowed("");
   }
   if name == NAMESPACE_OBJECT_EXPORT {
-    return Atom::from("namespaceObject");
+    return Cow::Borrowed("namespaceObject");
   }
-
-  match escape_identifier(name.as_str()) {
-    Cow::Borrowed(_) => name.clone(),
-    Cow::Owned(name) => Atom::from(name),
-  }
+  escape_identifier(name)
 }

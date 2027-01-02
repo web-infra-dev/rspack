@@ -13,7 +13,7 @@ export default {
 			path.join(options.output.path, "runtime.js"),
 			"utf-8"
 		);
-		expect(runtime).toContain('"initial-style" == chunkId');
+		expect(runtime).toContain('"initial-style" === chunkId');
 		const contentHash = initialCssFile.split(".")[1];
 		expect(runtime).toContain(contentHash);
 

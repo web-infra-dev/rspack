@@ -31,12 +31,12 @@ pub struct ResolveRequest {
   pub missing_dependencies: Vec<String>,
 }
 
-impl From<rspack_core::Resource> for ResolveRequest {
-  fn from(value: rspack_core::Resource) -> Self {
+impl From<rspack_core::ResolvedFile> for ResolveRequest {
+  fn from(value: rspack_core::ResolvedFile) -> Self {
     let (description_file_path, description_file_data) =
       value.description_data.map(|data| data.into_parts()).unzip();
     Self {
-      path: value.path.as_str().to_owned(),
+      path: value.file.path().as_str().to_owned(),
       query: value.query,
       fragment: value.fragment,
       description_file_data,

@@ -524,7 +524,7 @@ fn dependency_referenced_exports(
         module_graph,
         &compilation.module_graph_cache_artifact,
         &compilation.exports_info_artifact,
-        _runtime,
+        _runtime.map(|r| r.with_names(&compilation.runtime_names)),
       );
     }
   }

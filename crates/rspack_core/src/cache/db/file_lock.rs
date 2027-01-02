@@ -14,7 +14,7 @@ const LOCK_DIRECTORY: &str = "_locks";
 #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
 pub struct FileLock {
   #[cfg_attr(allocative, allocative(skip))]
-  _file: File,
+  file: File,
 }
 
 impl FileLock {
@@ -56,7 +56,7 @@ impl FileLock {
       })?;
 
     match file.try_lock() {
-      Ok(()) => Ok(Self { _file: file }),
+      Ok(()) => Ok(Self { file }),
       Err(TryLockError::WouldBlock) => {
         error_bail!("Cache database {path} is already in use")
       }
@@ -64,5 +64,12 @@ impl FileLock {
         Err(Error::from(error).wrap_err(format!("Failed to lock cache database {path}")))
       }
     }
+  }
+}
+
+impl Drop for FileLock {
+  fn drop(&mut self) {
+    // A forked child can keep the lock alive until exec.
+    let _ = self.file.unlock();
   }
 }

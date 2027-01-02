@@ -14,12 +14,14 @@ version.workspace       = true
 [features]
 allocative       = ["dep:rspack-allocative"]
 codspeed         = []
-rspack_cacheable = ["dep:rkyv"]
+rspack_cacheable = ["dep:rkyv", "compact_str/rkyv"]
 
 [dependencies]
 bytes             = { workspace = true }
 bytes-str         = { workspace = true }
+castaway          = { workspace = true }
 compact_str       = { workspace = true }
+hashbrown         = { workspace = true }
 memchr            = { workspace = true, features = ["std"] }
 rayon             = { workspace = true }
 rkyv              = { workspace = true, optional = true }

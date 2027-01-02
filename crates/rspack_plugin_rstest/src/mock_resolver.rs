@@ -142,7 +142,7 @@ pub(crate) async fn resolve_mock_request(
       Ok(ResolveResult::Resource(resource)) => resolve_directory_mock_target(
         Utf8Path::new(stripped),
         data.context.as_ref(),
-        &resource.path,
+        resource.file.path(),
         resolver.options().main_files().cloned(),
       ),
       _ => None,
@@ -163,14 +163,17 @@ pub(crate) async fn resolve_mock_request(
     let resolve_result = resolve_with_deps(&resolver, data, stripped).await;
 
     if let Ok(ResolveResult::Resource(resource)) = resolve_result
-      && let (Some(parent), Some(file_name)) = (resource.path.parent(), resource.path.file_name())
+      && let (Some(parent), Some(file_name)) = (
+        resource.file.path().parent(),
+        resource.file.path().file_name(),
+      )
     {
       resolved_request = parent.join("__mocks__").join(file_name).to_string();
       manual_mock_result = resolve_with_deps(&resolver, data, &resolved_request).await;
 
       // Preserve format-specific mocks before trying a shared mock via resolve.extensions.
       if is_not_found_err(&manual_mock_result)
-        && let Some(stem) = resource.path.file_stem()
+        && let Some(stem) = resource.file.path().file_stem()
         && stem != file_name
       {
         resolved_request = parent.join("__mocks__").join(stem).to_string();

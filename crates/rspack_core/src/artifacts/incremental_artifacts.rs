@@ -1,6 +1,7 @@
 use crate::{
-  BuildChunkGraphArtifact, Compilation, artifacts::ArtifactExt, incremental::IncrementalPasses,
-  recover_artifact,
+  BuildChunkGraphArtifact, ChunkRenderCacheArtifact, Compilation,
+  ProcessRuntimeRequirementsCacheArtifact, artifacts::ArtifactExt, fast_drop,
+  incremental::IncrementalPasses, recover_artifact,
 };
 
 /// Owns the previous compilation artifacts used by incremental passes.
@@ -10,6 +11,7 @@ use crate::{
 #[derive(Debug, Default)]
 pub(crate) struct IncrementalArtifacts {
   previous_compilation: Option<Box<Compilation>>,
+  pending_caches: Option<Box<PendingCaches>>,
 
   // The build chunk graph artifact is mutated by later passes, so recover it
   // from a snapshot captured immediately after its own pass instead of from
@@ -19,12 +21,26 @@ pub(crate) struct IncrementalArtifacts {
 
 impl IncrementalArtifacts {
   pub(crate) fn reset(&mut self) {
-    self.previous_compilation = None;
-    self.build_chunk_graph_artifact_snapshot = BuildChunkGraphArtifact::default();
+    *self = Self::default();
   }
 
   pub(crate) fn store_previous_compilation(&mut self, compilation: Box<Compilation>) {
     self.previous_compilation = Some(compilation);
+  }
+
+  /// Release a full rebuild's previous compilation after `thisCompilation`.
+  pub(crate) fn free_previous_compilation(&mut self) {
+    let Some(mut previous) = self.previous_compilation.take() else {
+      return;
+    };
+
+    // Recover only when each pass starts. If make fails, the next rebuild
+    // must see the failed compilation's fresh caches, not an older generation.
+    let caches = self.pending_caches.get_or_insert_default();
+    caches.runtime_requirements =
+      Some(previous.process_runtime_requirements_cache_artifact.steal());
+    caches.chunk_render = Some(previous.chunk_render_cache_artifact.steal());
+    fast_drop(previous);
   }
 
   /// Frees the previous compilation's assets. Recovery never reads them.
@@ -51,6 +67,9 @@ impl IncrementalArtifacts {
     }
 
     let Some(previous) = self.previous_compilation.as_mut() else {
+      if let Some(caches) = &mut self.pending_caches {
+        caches.recover(passes, compilation);
+      }
       return;
     };
     let incremental = &compilation.incremental;
@@ -185,6 +204,36 @@ impl IncrementalArtifacts {
         &compilation.incremental,
         &mut self.build_chunk_graph_artifact_snapshot,
         &mut compilation.build_chunk_graph_artifact,
+      );
+    }
+  }
+}
+
+/// Full rebuilds release the previous compilation before these passes run.
+#[derive(Debug, Default)]
+struct PendingCaches {
+  runtime_requirements: Option<ProcessRuntimeRequirementsCacheArtifact>,
+  chunk_render: Option<ChunkRenderCacheArtifact>,
+}
+
+impl PendingCaches {
+  fn recover(&mut self, passes: IncrementalPasses, compilation: &mut Compilation) {
+    if passes.contains(ProcessRuntimeRequirementsCacheArtifact::PASS)
+      && let Some(mut cache) = self.runtime_requirements.take()
+    {
+      ProcessRuntimeRequirementsCacheArtifact::recover(
+        &compilation.incremental,
+        &mut compilation.process_runtime_requirements_cache_artifact,
+        &mut cache,
+      );
+    }
+    if passes.contains(ChunkRenderCacheArtifact::PASS)
+      && let Some(mut cache) = self.chunk_render.take()
+    {
+      ChunkRenderCacheArtifact::recover(
+        &compilation.incremental,
+        &mut compilation.chunk_render_cache_artifact,
+        &mut cache,
       );
     }
   }
