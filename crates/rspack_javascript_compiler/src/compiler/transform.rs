@@ -122,7 +122,7 @@ impl JavaScriptCompiler {
       source.into(),
     );
     let javascript_transformer =
-      JavaScriptTransformer::new(self.cm.clone(), fm, comments, self, options)?;
+      JavaScriptTransformer::new(self.cm.clone(), fm, comments, self, options);
 
     javascript_transformer.transform(
       inspect_parsed_ast,
@@ -326,26 +326,23 @@ impl<'a> JavaScriptTransformer<'a> {
     comments: std::rc::Rc<SingleThreadedComments>,
     compiler: &'a JavaScriptCompiler,
     mut options: SwcOptions,
-  ) -> Result<Self> {
-    GLOBALS.set(&compiler.globals, || {
+  ) -> Self {
+    let helpers = GLOBALS.set(&compiler.globals, || {
       let top_level_mark = Mark::new();
       let unresolved_mark = Mark::new();
       options.top_level_mark = Some(top_level_mark);
       options.unresolved_mark = Some(unresolved_mark);
-    });
-
-    let helpers = GLOBALS.set(&compiler.globals, || {
       Helpers::new(options.config.jsc.external_helpers.into())
     });
 
-    Ok(Self {
+    Self {
       cm,
       fm,
       javascript_compiler: compiler,
       options,
       helpers,
       comments,
-    })
+    }
   }
 
   fn transform<P>(
