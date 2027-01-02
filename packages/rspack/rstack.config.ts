@@ -268,6 +268,6 @@ define.lib({
 });
 
 define.test({
-  setupFiles: ['./tests/setup.ts'],
+  source: { define: { IS_BROWSER: 'false' } },
   include: ['tests/**/*.test.ts'],
 });
