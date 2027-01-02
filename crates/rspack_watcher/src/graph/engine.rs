@@ -3,7 +3,6 @@ use std::{collections::VecDeque, sync::Arc};
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 use slotmap::SlotMap;
-use tokio::sync::mpsc;
 
 use super::{
   dir_attach::{AttachEntryCheck, DirAttachScope},
@@ -92,7 +91,7 @@ pub(crate) struct WatcherEngine {
   pub(crate) closed: bool,
 
   pub(crate) engine_tx: WeakEngineTx,
-  pub(crate) resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
+  pub(crate) resolved_events: VecDeque<ResolvedEvents>,
   pub(crate) next_batch_id: u64,
   pub(crate) active_watch_batch: Option<ActiveWatchBatch>,
   pub(crate) dirty_rebinds: FxHashSet<(LogicalKind, LogicalPath)>,
@@ -110,7 +109,6 @@ impl WatcherEngine {
     follow_symlinks: bool,
     event_source: Box<dyn WatchEventSource>,
     engine_tx: WeakEngineTx,
-    resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
   ) -> Self {
     let scan_tx = engine_tx.clone();
     let is_polling = event_source.is_polling();
@@ -141,7 +139,7 @@ impl WatcherEngine {
       follow_symlinks,
       closed: false,
       engine_tx,
-      resolved_tx,
+      resolved_events: VecDeque::new(),
       next_batch_id: 1,
       active_watch_batch: None,
       dirty_rebinds: FxHashSet::default(),
@@ -819,9 +817,9 @@ impl WatcherEngine {
     );
   }
 
-  pub(crate) fn emit_resolved_if_any(&self, events: Option<ResolvedEvents>) {
+  pub(crate) fn emit_resolved_if_any(&mut self, events: Option<ResolvedEvents>) {
     if let Some(batch) = events {
-      let _ = self.resolved_tx.send(batch);
+      self.resolved_events.push_back(batch);
     }
   }
 }

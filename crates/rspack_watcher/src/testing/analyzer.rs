@@ -75,7 +75,6 @@ impl DirectoryAnalyzer {
         follow_symlinks,
         Box::new(FakeEventSource::default()),
         loop_tx,
-        resolved_tx,
       );
       engine.scan_scheduler.set_auto_pump(false);
       engine.scan_scheduler.set_max_concurrent(1);
@@ -92,26 +91,33 @@ impl DirectoryAnalyzer {
               engine.pending_control_ops.push_back(msg);
             } else {
               run_watch_msg(msg, &mut engine);
+              forward_resolved(&mut engine, &resolved_tx);
             }
           }
           EngineMsg::Os(ev) => {
             pending_os_events.push_back(ev);
             drain_pending_os_events(&mut pending_os_events, &mut engine);
+            forward_resolved(&mut engine, &resolved_tx);
           }
           other => {
             let mut on_err = |_err| {};
             handle_runtime_msg(other, &mut engine, &mut on_err);
             drain_pending_os_events(&mut pending_os_events, &mut engine);
+            forward_resolved(&mut engine, &resolved_tx);
             while engine.active_watch_batch.is_none()
               && let Some(queued) = engine.pending_control_ops.pop_front()
             {
               match queued {
                 EngineMsg::Close { done } => {
+                  forward_resolved(&mut engine, &resolved_tx);
                   close_testing_engine(&mut engine);
                   let _ = done.send(Ok(()));
                   return;
                 }
-                EngineMsg::Watch { .. } => run_watch_msg(queued, &mut engine),
+                EngineMsg::Watch { .. } => {
+                  run_watch_msg(queued, &mut engine);
+                  forward_resolved(&mut engine, &resolved_tx);
+                }
                 _ => {}
               }
             }
@@ -551,6 +557,12 @@ impl Drop for DirectoryAnalyzer {
   fn drop(&mut self) {
     let (done_tx, _done_rx) = oneshot::channel();
     let _ = self.engine_tx.send(EngineMsg::Close { done: done_tx });
+  }
+}
+
+fn forward_resolved(engine: &mut WatcherEngine, tx: &UnboundedSender<ResolvedEvents>) {
+  while let Some(batch) = engine.resolved_events.pop_front() {
+    let _ = tx.send(batch);
   }
 }
 

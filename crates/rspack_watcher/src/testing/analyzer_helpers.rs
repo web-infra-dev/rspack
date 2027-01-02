@@ -5,7 +5,6 @@ use rspack_util::{
   fx_hash::{FxHashMap, FxHashSet},
   time::current_time,
 };
-use tokio::sync::mpsc::unbounded_channel;
 
 use crate::{
   FsEvent, FsEventKind, RawEvent, RawEventKind, ResolvedEvents,
@@ -68,11 +67,9 @@ pub(super) fn trigger_folder_create_scan(
           .dirs
           .get(dir_id)
           .map_or_default(|d| d.symlink_file_targets.keys().cloned().collect());
-        let resolved_tx = engine.resolved_tx.clone();
-        let (cap_tx, mut cap_rx) = unbounded_channel();
-        engine.resolved_tx = cap_tx;
+        let start = engine.resolved_events.len();
         handle_scan_completed(completed, engine, &mut on_err);
-        engine.resolved_tx = resolved_tx;
+        let captured: Vec<_> = engine.resolved_events.drain(start..).collect();
 
         let mut deps = Vec::new();
         let mut raw = vec![RawEvent {
@@ -85,7 +82,7 @@ pub(super) fn trigger_folder_create_scan(
             kind: FsEventKind::Create,
           });
         }
-        while let Ok(batch) = cap_rx.try_recv() {
+        for batch in captured {
           for d in batch.dependencies {
             if !deps.iter().any(|x| x.path == d.path && x.kind == d.kind) {
               deps.push(d);
@@ -110,7 +107,7 @@ pub(super) fn trigger_folder_create_scan(
             }
           }
         }
-        let _ = engine.resolved_tx.send(ResolvedEvents {
+        engine.resolved_events.push_back(ResolvedEvents {
           dependencies: deps,
           raw,
           recovered: Vec::new(),

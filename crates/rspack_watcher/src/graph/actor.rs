@@ -13,10 +13,10 @@ use super::{
 };
 use crate::{
   FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE,
+  aggregator::Aggregator,
   event_source::{
     NativeEventSource, OsEvent, WatchEventSource, WatchPlanError, poll::PollEventSource,
   },
-  executor::Executor,
   ignored::IgnoredMatcher,
   scan::{
     ScanMode,
@@ -27,10 +27,9 @@ use crate::{
 pub(crate) fn spawn_engine_thread(
   options: &FsWatcherOptions,
   ignored: Arc<IgnoredMatcher>,
-  mut executor: Executor,
+  mut aggregator: Aggregator,
   engine_tx: WeakEngineTx,
   mut engine_rx: mpsc::UnboundedReceiver<EngineMsg>,
-  resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
   closed_tx: watch::Sender<bool>,
 ) -> std::thread::JoinHandle<()> {
   let follow_symlinks = options.follow_symlinks;
@@ -82,7 +81,7 @@ pub(crate) fn spawn_engine_thread(
             _ => {}
           }
         }
-        drop(executor);
+        drop(aggregator);
         drop(ignored);
         let _ = closed_tx.send(true);
         for done in close_dones {
@@ -98,37 +97,40 @@ pub(crate) fn spawn_engine_thread(
         .expect("create watcher runtime");
 
       let close_dones = runtime.block_on(async move {
-        let mut engine = WatcherEngine::new(
-          ignored,
-          follow_symlinks,
-          event_source,
-          engine_tx,
-          resolved_tx,
-        );
+        let mut engine = WatcherEngine::new(ignored, follow_symlinks, event_source, engine_tx);
         let mut close_dones = Vec::new();
         let mut pending_handlers: Option<PendingWatchHandlers> = None;
-        while let Some(msg) = engine_rx.recv().await {
-          dispatch_message(
-            msg,
-            &mut engine,
-            &mut executor,
-            &mut pending_handlers,
-            &mut close_dones,
-          )
-          .await;
-          if engine.closed {
-            engine_rx.close();
-            for queued in engine.pending_control_ops.drain(..) {
-              reject_or_collect_close(queued, &mut close_dones);
+        loop {
+          tokio::select! {
+            msg = engine_rx.recv() => {
+              let Some(msg) = msg else {
+                break;
+              };
+              dispatch_message(
+                msg,
+                &mut engine,
+                &mut aggregator,
+                &mut pending_handlers,
+                &mut close_dones,
+              );
+              if engine.closed {
+                engine_rx.close();
+                for queued in engine.pending_control_ops.drain(..) {
+                  reject_or_collect_close(queued, &mut close_dones);
+                }
+                while let Ok(rem) = engine_rx.try_recv() {
+                  reject_or_collect_close(rem, &mut close_dones);
+                }
+                break;
+              }
             }
-            while let Ok(rem) = engine_rx.try_recv() {
-              reject_or_collect_close(rem, &mut close_dones);
+            result = aggregator.wait_timer(), if aggregator.is_armed() => {
+              aggregator.on_timer_fired(result);
             }
-            break;
           }
         }
         if !engine.closed {
-          close_engine(&mut engine, &mut executor).await;
+          close_engine(&mut engine, &mut aggregator);
         }
         close_dones
       });
@@ -168,10 +170,10 @@ type PendingWatchHandlers = (
   Box<dyn crate::EventHandler + Send>,
 );
 
-async fn dispatch_message(
+fn dispatch_message(
   msg: EngineMsg,
   engine: &mut WatcherEngine,
-  executor: &mut Executor,
+  aggregator: &mut Aggregator,
   pending_handlers: &mut Option<PendingWatchHandlers>,
   close_dones: &mut Vec<oneshot::Sender<rspack_error::Result<()>>>,
 ) {
@@ -179,17 +181,18 @@ async fn dispatch_message(
     msg @ EngineMsg::Close { .. } => {
       engine.active_watch_batch = None;
       pending_handlers.take();
-      handle_control_op(msg, engine, executor, pending_handlers, close_dones).await;
+      handle_control_op(msg, engine, aggregator, pending_handlers, close_dones);
     }
     msg @ EngineMsg::Watch { .. } => {
       if engine.active_watch_batch.is_some() {
         engine.pending_control_ops.push_back(msg);
       } else {
-        handle_control_op(msg, engine, executor, pending_handlers, close_dones).await;
+        handle_control_op(msg, engine, aggregator, pending_handlers, close_dones);
       }
     }
     EngineMsg::WatchItemReady { batch_id, item } => {
       engine.on_watch_item_ready(batch_id, item);
+      aggregator.drain_from(engine);
     }
     EngineMsg::WatchBatchDone {
       batch_id,
@@ -202,7 +205,7 @@ async fn dispatch_message(
         engine.on_watch_batch_done(batch_id, rebinds, hop_updates, ignored_demote_paths, done);
       if let Some((pending_id, aggregate_handler, event_handler)) = pending_handlers.take() {
         if pending_id == batch_id {
-          commit_watch_batch(engine, executor, aggregate_handler, event_handler, events).await;
+          commit_watch_batch(engine, aggregator, aggregate_handler, event_handler, events);
         } else {
           *pending_handlers = Some((pending_id, aggregate_handler, event_handler));
           engine.deferred_batch_scans = None;
@@ -216,12 +219,13 @@ async fn dispatch_message(
         && engine.active_watch_batch.is_none()
         && let Some(queued) = engine.pending_control_ops.pop_front()
       {
-        handle_control_op(queued, engine, executor, pending_handlers, close_dones).await;
+        handle_control_op(queued, engine, aggregator, pending_handlers, close_dones);
       }
     }
     other => {
-      let on_error = &mut |err| executor.report_error(err);
+      let on_error = &mut |err| aggregator.report_error(err);
       handle_runtime_msg(other, engine, on_error);
+      aggregator.drain_from(engine);
     }
   }
 }
@@ -328,10 +332,10 @@ pub(crate) fn handle_runtime_msg(
   engine.flush_waiting_watch_dones();
 }
 
-async fn handle_control_op(
+fn handle_control_op(
   msg: EngineMsg,
   engine: &mut WatcherEngine,
-  executor: &mut Executor,
+  aggregator: &mut Aggregator,
   pending_handlers: &mut Option<PendingWatchHandlers>,
   close_dones: &mut Vec<oneshot::Sender<rspack_error::Result<()>>>,
 ) {
@@ -354,21 +358,21 @@ async fn handle_control_op(
       done,
     } => {
       if let Some(err) = engine.event_source.fatal_error() {
-        executor.detach_handlers().await;
+        aggregator.detach_handlers();
         aggregate_handler.on_error(err);
         drop(done);
         return;
       }
-      executor.detach_handlers().await;
+      aggregator.detach_handlers();
       let events = engine.start_watch_batch(files, directories, missing, start_time, done);
       if let Some(batch) = &engine.active_watch_batch {
         *pending_handlers = Some((batch.batch_id, aggregate_handler, event_handler));
       } else {
-        commit_watch_batch(engine, executor, aggregate_handler, event_handler, events).await;
+        commit_watch_batch(engine, aggregator, aggregate_handler, event_handler, events);
       }
     }
     EngineMsg::Close { done } => {
-      close_engine(engine, executor).await;
+      close_engine(engine, aggregator);
       close_dones.push(done);
     }
     EngineMsg::TriggerInjected { .. }
@@ -388,19 +392,20 @@ async fn handle_control_op(
   }
 }
 
-async fn close_engine(engine: &mut WatcherEngine, executor: &mut Executor) {
+fn close_engine(engine: &mut WatcherEngine, aggregator: &mut Aggregator) {
   if engine.closed {
     return;
   }
   engine.closed = true;
   engine.injected.clear();
+  engine.resolved_events.clear();
   engine.scan_scheduler.clear();
   engine.deferred_batch_scans = None;
   for (_, dw) in &mut engine.dirs {
     dw.scan.cancel();
   }
   engine.event_source.close();
-  executor.close().await;
+  aggregator.close();
   for wait_done in engine.waiting_watch_dones.drain(..) {
     let _ = wait_done.send(());
   }
@@ -798,9 +803,9 @@ fn flush_and_dispatch(engine: &mut WatcherEngine, on_error: &mut dyn FnMut(rspac
   }
 }
 
-async fn commit_watch_batch(
+fn commit_watch_batch(
   engine: &mut WatcherEngine,
-  executor: &mut Executor,
+  aggregator: &mut Aggregator,
   aggregate_handler: Box<dyn crate::EventAggregateHandler + Send>,
   event_handler: Box<dyn crate::EventHandler + Send>,
   events: Option<ResolvedEvents>,
@@ -810,10 +815,9 @@ async fn commit_watch_batch(
   {
     aggregate_handler.on_error(err);
   }
-  executor
-    .wait_for_execute(aggregate_handler, event_handler)
-    .await;
+  aggregator.attach_handlers(aggregate_handler, event_handler);
   engine.emit_resolved_if_any(events);
+  aggregator.drain_from(engine);
   engine.flush_deferred_batch_scans();
   engine.flush_waiting_watch_dones();
 }
