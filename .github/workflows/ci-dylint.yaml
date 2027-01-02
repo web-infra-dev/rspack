@@ -72,7 +72,7 @@ jobs:
             ~/.cargo/bin/dylint-link
           key: dylint-tool-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.DYLINT_VERSION }}-${{ env.DYLINT_TOOLCHAIN }}
 
-      - uses: cargo-bins/cargo-binstall@4b6fa09d0d1ef9740a0c332e31b9ae336f97efa0 # v1.28.0
+      - uses: cargo-bins/cargo-binstall@7798e8ee46eeeed4ee36147331e6e758adb40222 # v1.31.0
         if: ${{ steps.dylint-tool-cache.outputs.cache-hit != 'true' }}
 
       - name: Install cargo-dylint

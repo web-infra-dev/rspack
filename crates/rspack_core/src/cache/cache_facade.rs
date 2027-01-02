@@ -83,7 +83,7 @@ impl CacheFacade {
   }
 
   fn key(&self, identifier: &str) -> CacheKey {
-    CacheKey::from([self.name.as_ref(), identifier].join("|"))
+    CacheKey::from(concat_string!(self.name, "|", identifier))
   }
 
   fn record(&self, record: CacheRecord) {

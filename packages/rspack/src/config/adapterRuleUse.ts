@@ -30,7 +30,6 @@ import {
 } from '../util/identifier';
 import type {
   Environment,
-  Falsy,
   Mode,
   PublicPath,
   Resolve,
@@ -507,22 +506,6 @@ export type LoaderDefinition<
   pitch?: PitchLoaderDefinitionFunction;
 };
 
-export function createRawModuleRuleUses(
-  uses: RuleSetUseItem | RuleSetUseItem[],
-  path: string,
-  options: ComposeJsUseOptions,
-  isFuncUse = false,
-): RawModuleRuleUse[] {
-  const normalizeRuleSetUseItem = (
-    item: RuleSetUseItem,
-  ): RuleSetLoaderWithOptions | Falsy =>
-    typeof item === 'string' ? { loader: item } : item;
-  const allUses = Array.isArray(uses)
-    ? [...uses].map(normalizeRuleSetUseItem)
-    : [normalizeRuleSetUseItem(uses)];
-  return createRawModuleRuleUsesImpl(allUses, path, options, isFuncUse);
-}
-
 export type GetLoaderOptions = (
   o: RuleSetLoaderWithOptions['options'],
   options: ComposeJsUseOptions,
@@ -620,20 +603,19 @@ function serializeBuiltinLoaderOptions(
   );
 }
 
-function createRawModuleRuleUsesImpl(
-  uses: (RuleSetLoaderWithOptions | Falsy)[],
+export function createRawModuleRuleUses(
+  uses: RuleSetUseItem | RuleSetUseItem[],
   path: string,
   options: ComposeJsUseOptions,
-  isFuncUse: boolean,
+  isFuncUse = false,
 ): RawModuleRuleUse[] {
-  if (!uses.length) {
-    return [];
-  }
+  const items = Array.isArray(uses) ? [...uses] : [uses];
+  const result: RawModuleRuleUse[] = [];
+  for (const item of items) {
+    const use = typeof item === 'string' ? { loader: item } : item;
+    if (!use) continue;
 
-  const filteredUses = uses.filter((use): use is RuleSetLoaderWithOptions =>
-    Boolean(use),
-  );
-  return filteredUses.map((use, index) => {
+    const index = result.length;
     let o: string | undefined;
     let fingerprintOptions = use.options;
     let isBuiltin = false;
@@ -703,13 +685,14 @@ function createRawModuleRuleUsesImpl(
           optionsSerialized,
         }
       : undefined;
-    return {
+    result.push({
       loader,
       options: o,
       ident,
       metadata,
-    };
-  });
+    });
+  }
+  return result;
 }
 
 function normalizeLoaderCacheOptions(

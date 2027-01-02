@@ -328,7 +328,9 @@ async fn compilation(
     CommonJsExportRequireDependencyTemplate::template_type(),
     CommonJsFullRequireDependencyTemplate::template_type(),
   ] {
-    let template = compilation.get_dependency_template(template_type.clone());
+    let template = compilation
+      .get_dependency_template(template_type.clone())
+      .cloned();
     compilation.set_dependency_template(
       template_type,
       Arc::new(DirectCommonJsDependencyTemplate {
@@ -337,17 +339,20 @@ async fn compilation(
       }),
     );
   }
-  let require_header_template =
-    compilation.get_dependency_template(RequireHeaderDependencyTemplate::template_type());
+  let require_header_template = compilation
+    .get_dependency_template(RequireHeaderDependencyTemplate::template_type())
+    .cloned();
   compilation.set_dependency_template(
     RequireHeaderDependencyTemplate::template_type(),
     Arc::new(DirectRequireHeaderDependencyTemplate {
       template: require_header_template,
     }),
   );
-  let worker_template = compilation.get_dependency_template(
-    rspack_core::DependencyTemplateType::Dependency(DependencyType::NewWorker),
-  );
+  let worker_template = compilation
+    .get_dependency_template(rspack_core::DependencyTemplateType::Dependency(
+      DependencyType::NewWorker,
+    ))
+    .cloned();
   compilation.set_dependency_template(
     rspack_core::DependencyTemplateType::Dependency(DependencyType::NewWorker),
     Arc::new(ExternalWorkerDependencyTemplate {

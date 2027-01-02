@@ -120,7 +120,7 @@ pub fn get_short_module_name(module: &ModuleRef, context: &str) -> String {
   };
   let name_for_condition = module.name_for_condition();
   if let Some(name_for_condition) = name_for_condition {
-    return avoid_number(make_paths_relative(context, &name_for_condition).into());
+    return avoid_number(make_paths_relative(context, name_for_condition).into());
   };
   String::new()
 }

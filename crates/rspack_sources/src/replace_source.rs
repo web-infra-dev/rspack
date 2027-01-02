@@ -9,7 +9,7 @@ use compact_str::CompactString;
 
 use crate::{
   BoxSource, CachedSource, DevToolMapSource, MapOptions, Mapping, OriginalLocation, OriginalSource,
-  Source, SourceExt, SourceMap, SourceValue,
+  Source, SourceExt, SourceMap, SourceMapSource, SourceValue,
   helpers::{Chunks, GeneratedInfo, StreamChunks, TextSpan, get_map},
   linear_map::LinearMap,
   source_content_lines::SourceContentLines,
@@ -328,7 +328,7 @@ impl ReplaceSource {
   /// processing. It uses binary search to find the correct insertion point
   /// when needed, or appends to the end if the replacement comes after all
   /// existing ones.
-  fn add_replacement(
+  pub(crate) fn add_replacement(
     &mut self,
     start: u32,
     end: u32,
@@ -364,6 +364,37 @@ impl ReplaceSource {
       self.replacements.push(replacement);
     }
   }
+
+  #[allow(unsafe_code)]
+  fn rope_from_text<'a>(&'a self, text: &'a str, on_chunk: &mut dyn FnMut(&'a str)) {
+    let len = text.len();
+    let starts_in_text = |edit: &Replacement| (edit.start as usize) < len;
+    let in_text = if self.replacements.last().is_some_and(starts_in_text) {
+      self.replacements.len()
+    } else {
+      self.replacements.partition_point(starts_in_text)
+    };
+    let (inside, at_or_after_end) = self.replacements.split_at(in_text);
+    let mut cursor = 0;
+    for edit in inside {
+      let start = edit.start as usize;
+      if start > cursor {
+        // SAFETY: Selection of `inside` ensures start < len. The cursor and
+        // edit start are UTF-8 boundaries by the same edit contract as rope().
+        on_chunk(unsafe { text.get_unchecked(cursor..start) });
+        cursor = start;
+      }
+      on_chunk(edit.content());
+      cursor = cursor.max(edit.end as usize);
+    }
+    if cursor < len {
+      // SAFETY: The cursor is a UTF-8 boundary within the text.
+      on_chunk(unsafe { text.get_unchecked(cursor..) });
+    }
+    for edit in at_or_after_end {
+      on_chunk(edit.content());
+    }
+  }
 }
 
 impl Source for ReplaceSource {
@@ -389,6 +420,20 @@ impl Source for ReplaceSource {
       return self.inner.rope(on_chunk);
     }
 
+    // These built-in leaves emit their borrowed text as one chunk.
+    let inner = self.inner.as_ref().as_any();
+    if let Some(text) = inner
+      .downcast_ref::<OriginalSource>()
+      .map(OriginalSource::value)
+      .or_else(|| {
+        inner
+          .downcast_ref::<SourceMapSource>()
+          .map(SourceMapSource::value)
+      })
+    {
+      return self.rope_from_text(text, on_chunk);
+    }
+
     let mut pos: usize = 0;
     let mut remaining = self.replacements.as_slice();
     let mut skip_until = 0;
@@ -396,10 +441,11 @@ impl Source for ReplaceSource {
     self.inner.rope(&mut |chunk| {
       let base = pos;
       pos += chunk.len();
-      if skip_until >= pos {
+      let mut cursor = base.max(skip_until);
+      if cursor >= pos {
         return;
       }
-      let mut cursor = base.max(skip_until);
+
       while let Some((edit, rest)) = remaining.split_first() {
         let start = edit.start as usize;
         if start >= pos {
@@ -412,16 +458,16 @@ impl Source for ReplaceSource {
         }
         on_chunk(edit.content());
         remaining = rest;
-        skip_until = skip_until.max(edit.end as usize);
-        if skip_until >= pos {
+        let end = edit.end as usize;
+        if end >= pos {
+          skip_until = end;
           return;
         }
-        cursor = cursor.max(skip_until);
+        cursor = cursor.max(end);
       }
-      if cursor < pos {
-        // SAFETY: cursor is within this chunk and lies on a UTF-8 boundary.
-        on_chunk(unsafe { chunk.get_unchecked(cursor - base..) });
-      }
+      // SAFETY: cursor starts inside the chunk and only advances to UTF-8
+      // boundaries strictly before its end.
+      on_chunk(unsafe { chunk.get_unchecked(cursor - base..) });
     });
     for edit in remaining {
       on_chunk(edit.content());

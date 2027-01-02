@@ -428,16 +428,15 @@ fn get_runtime_globals_render_map(
 fn hmr_runtime_state_prefix(
   render_mode: RuntimeGlobalsRenderMode,
   runtime_globals: &RuntimeGlobalsRenderMap,
-) -> String {
+) -> &str {
   match render_mode {
     RuntimeGlobalsRenderMode::RspackLexical => RuntimeGlobals::HMR_RUNTIME_STATE_PREFIX
       .property_name()
-      .expect("hmr runtime state prefix should have property name")
-      .to_string(),
-    RuntimeGlobalsRenderMode::RspackExport => "__rspack_hmr_s".to_string(),
-    RuntimeGlobalsRenderMode::Webpack | RuntimeGlobalsRenderMode::RspackContext => runtime_globals
-      .render(&RuntimeGlobals::HMR_RUNTIME_STATE_PREFIX)
-      .to_string(),
+      .expect("hmr runtime state prefix should have property name"),
+    RuntimeGlobalsRenderMode::RspackExport => "__rspack_hmr_s",
+    RuntimeGlobalsRenderMode::Webpack | RuntimeGlobalsRenderMode::RspackContext => {
+      runtime_globals.get(&RuntimeGlobals::HMR_RUNTIME_STATE_PREFIX)
+    }
   }
 }
 
@@ -1078,11 +1077,7 @@ impl ModuleCodeTemplate {
       runtime_ids(runtime_condition),
       runtime_ids(negative_runtime.as_ref().unwrap_or(runtime_condition)),
     )
-    .render(
-      self
-        .render_runtime_globals(&RuntimeGlobals::RUNTIME_ID)
-        .as_str(),
-    )
+    .render(self.render_runtime_globals_str(&RuntimeGlobals::RUNTIME_ID))
   }
 
   pub fn throw_missing_module_error_block(&self, request: &str) -> String {
@@ -2031,7 +2026,7 @@ impl RuntimeCodeTemplate {
   }
 
   pub fn render_runtime_global_definition(&self, runtime_globals: &RuntimeGlobals) -> String {
-    let runtime_global = self.runtime_globals.render(runtime_globals);
+    let runtime_global = self.runtime_globals.get(runtime_globals);
     if self.render_mode.uses_lexical_bindings() {
       format!("var {runtime_global}")
     } else {
@@ -2045,7 +2040,7 @@ impl RuntimeCodeTemplate {
   }
 
   pub fn render_runtime_globals(&self, runtime_globals: &RuntimeGlobals) -> String {
-    self.runtime_globals.render(runtime_globals).to_string()
+    self.runtime_globals.get(runtime_globals).to_string()
   }
 
   pub fn render_hmr_runtime_state_expression(&self, key: &str) -> String {

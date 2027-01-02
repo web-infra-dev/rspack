@@ -40,13 +40,13 @@ use crate::{
 
 #[cacheable]
 #[derive(Debug)]
-enum ImportIds {
+pub(super) enum ImportIds {
   Single(#[cacheable(with=AsPreset)] Atom),
   Other(#[cacheable(with=AsVec<AsPreset>)] Box<[Atom]>),
 }
 
 impl ImportIds {
-  fn new(mut ids: AtomMembers) -> Self {
+  pub(super) fn new(mut ids: AtomMembers) -> Self {
     if ids.len() == 1 {
       return Self::Single(ids.remove(0));
     }
@@ -58,7 +58,7 @@ impl ImportIds {
     })
   }
 
-  fn as_slice(&self) -> &[Atom] {
+  pub(super) fn as_slice(&self) -> &[Atom] {
     match self {
       Self::Single(id) => std::slice::from_ref(id),
       Self::Other(ids) => ids,

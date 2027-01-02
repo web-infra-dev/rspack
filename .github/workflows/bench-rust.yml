@@ -69,7 +69,7 @@ jobs:
       - name: Install cargo-codspeed binary
         uses: taiki-e/install-action@16b05812d776ae1dfaabc8277e421fb6d2506419 # v2
         with:
-          tool: cargo-codspeed@4.4.1
+          tool: cargo-codspeed@6.2.0
 
       - name: Setup Rust Target
         run: rustup target add ${{ inputs.target }}

@@ -36,6 +36,13 @@ const cases = [
     expectedSource: 'upstream.ts',
   },
   {
+    name: 'last-directive',
+    entry: './inline.js',
+    extractSourceMap: false,
+    inputSourceMap: true,
+    expectedSource: 'inline.ts',
+  },
+  {
     name: 'implicit-sidecar',
     entry: './sidecar.js',
     extractSourceMap: false,

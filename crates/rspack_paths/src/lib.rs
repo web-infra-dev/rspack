@@ -24,7 +24,7 @@ pub use ustr::IdentityHasher;
 mod cacheable;
 mod ext;
 mod path_list;
-pub use ext::Utf8PathExt;
+pub use ext::{Utf8PathExt, normalize_for_resolution};
 pub use path_list::InternedPathList;
 
 /// Returns true if every slash-separated component is nonempty and neither `.` nor `..`.

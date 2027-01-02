@@ -195,7 +195,7 @@ impl IntersectionPreparation<'_> {
         .is_some_and(|name| name.starts_with(test)),
       CacheGroupTest::RegExp(test) => item
         .name_for_condition()
-        .is_some_and(|name| test.test(&name)),
+        .is_some_and(|name| test.test(name)),
       CacheGroupTest::Fn(_) | CacheGroupTest::Enabled => true,
     })
   }
@@ -711,9 +711,8 @@ impl Combinator {
     module_chunks: &SsoHashSet<ChunkUkey>,
     exports_info_artifact: &ExportsInfoArtifact,
     chunk_by_ukey: &ChunkByUkey,
-    chunk_index_map: &FxHashMap<ChunkUkey, u32>,
     single_runtime: bool,
-  ) -> Vec<ChunkCombination> {
+  ) -> Vec<FxHashSet<ChunkUkey>> {
     if module_chunks.is_empty() {
       return Vec::new();
     }
@@ -724,11 +723,7 @@ impl Combinator {
       for chunk in module_chunks.iter() {
         chunks.insert(*chunk);
       }
-      return vec![ChunkCombination::new(
-        get_key(module_chunks.iter().copied(), chunk_index_map),
-        chunks,
-        chunk_index_map,
-      )];
+      return vec![chunks];
     }
 
     Self::usage_partitions(
@@ -737,13 +732,6 @@ impl Combinator {
       exports_info_artifact,
       chunk_by_ukey,
     )
-    .map(|chunks| {
-      ChunkCombination::new(
-        get_key(chunks.iter().copied(), chunk_index_map),
-        chunks,
-        chunk_index_map,
-      )
-    })
     .collect()
   }
 
@@ -1102,24 +1090,19 @@ impl Combinator {
         if chunks.len() < min_chunks {
           return (Vec::new(), Vec::new());
         }
-        let grouped_chunks = Self::group_chunks_by_exports(
+        let mut grouped_chunks = Self::group_chunks_by_exports(
           module,
           chunks,
           exports_info_artifact,
           chunk_by_ukey,
-          chunk_index_map,
           single_runtime,
         );
-        let mut grouped_chunks_key = Vec::with_capacity(grouped_chunks.len());
-        let mut used_exports_chunks = Vec::with_capacity(grouped_chunks.len());
-        for chunks in grouped_chunks {
-          if chunks.len() < min_chunks {
-            continue;
-          }
-          grouped_chunks_key.push(chunks.key);
-          used_exports_chunks.push(chunks);
-        }
-        (grouped_chunks_key, used_exports_chunks)
+        grouped_chunks.retain(|chunks| chunks.len() >= min_chunks);
+        let keys = grouped_chunks
+          .iter()
+          .map(|chunks| get_key(chunks.iter().copied(), chunk_index_map))
+          .collect::<Vec<_>>();
+        (keys, grouped_chunks)
       })
       .unzip();
 
@@ -1129,8 +1112,10 @@ impl Combinator {
     let mut used_exports_chunk_sets_by_count = Vec::<ChunkCombination>::default();
     let mut chunk_set_size_bounds = FxHashMap::<ChunksKey, u64>::default();
     for (module_index, used_exports_chunks) in used_exports_chunks.into_iter().enumerate() {
-      for chunks in used_exports_chunks {
-        let chunk_key = chunks.key;
+      for (&chunk_key, chunks) in self.grouped_by_exports[module_index]
+        .iter()
+        .zip(used_exports_chunks)
+      {
         if intersection_min_chunks.is_some() {
           let size =
             intersection_preparation.module_size_bound(&all_modules[module_index], module_index);
@@ -1138,7 +1123,11 @@ impl Combinator {
           *total = total.saturating_add(size);
         }
         if used_exports_chunk_sets_in_graph.insert(chunk_key) {
-          used_exports_chunk_sets_by_count.push(chunks);
+          used_exports_chunk_sets_by_count.push(ChunkCombination::new(
+            chunk_key,
+            chunks,
+            chunk_index_map,
+          ));
         }
       }
     }
@@ -1254,9 +1243,7 @@ impl SplitChunksPlugin {
                     continue;
                   }
                 }
-                let name = name_for_condition
-                  .get_or_insert_with(|| module.name_for_condition())
-                  .as_deref();
+                let name = *name_for_condition.get_or_insert_with(|| module.name_for_condition());
                 let is_match = match &cache_group.test {
                   CacheGroupTest::String(test) => name.is_some_and(|name| name.starts_with(test)),
                   CacheGroupTest::RegExp(test) => name.is_some_and(|name| test.test(name)),
@@ -1421,7 +1408,7 @@ impl SplitChunksPlugin {
               .is_some_and(|name| name.starts_with(test)),
             CacheGroupTest::RegExp(test) => module
               .name_for_condition()
-              .is_some_and(|name| test.test(&name)),
+              .is_some_and(|name| test.test(name)),
             CacheGroupTest::Fn(test) => test(CacheGroupTestFnCtx {
               compilation,
               module,

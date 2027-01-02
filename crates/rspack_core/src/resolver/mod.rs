@@ -12,7 +12,7 @@ use rspack_cacheable::cacheable;
 use rspack_error::{Error, cyan, yellow};
 use rspack_fs::ReadableFileSystem;
 use rspack_loader_runner::{DescriptionData, FileResource, ResourceData};
-use rspack_paths::{Utf8PathBuf, Utf8PathExt};
+use rspack_paths::{Utf8Path, Utf8PathBuf, Utf8PathExt};
 use rspack_util::identifier::format_resolved_resource;
 
 pub use self::{
@@ -221,36 +221,32 @@ which tries to resolve these kind of requests in the current directory too.",
     {
       // read the files in the parent directory
       if let Ok(files) = fs.read_dir(parent_path).await {
-        let mut requested_names = vec![file_name.to_string()];
-        if is_resolving_dir {
-          // The request maybe is like `./` or `./dir` to resolve the main file (e.g.: index) in directory
-          // So we need to check them.
-          let main_files = dep
+        // A directory request can also match a configured main file, such as index.js.
+        let main_files = if is_resolving_dir {
+          dep
             .resolve_options
             .as_deref()
-            .or(Some(&plugin_driver.options.resolve))
-            .and_then(|o| o.main_files.as_ref().cloned())
-            .unwrap_or_default();
-
-          requested_names.extend(main_files);
-        }
+            .unwrap_or(&plugin_driver.options.resolve)
+            .main_files
+            .as_deref()
+            .unwrap_or_default()
+        } else {
+          &[]
+        };
 
         let suggestions = files
           .into_iter()
           .filter_map(|file| {
-            let path = parent_path.join(file);
-            path.file_stem().and_then(|file_stem| {
-              if requested_names.contains(&file_stem.to_string()) {
-                let mut suggestion = path.relative(args.context);
+            let file_stem = Utf8Path::new(&file).file_stem()?;
+            if file_stem != file_name && !main_files.iter().any(|name| name == file_stem) {
+              return None;
+            }
 
-                if !suggestion.as_str().starts_with('.') {
-                  suggestion = Utf8PathBuf::from(format!("./{suggestion}"));
-                }
-                Some(suggestion)
-              } else {
-                None
-              }
-            })
+            let mut suggestion = parent_path.join(file).relative(args.context);
+            if !suggestion.as_str().starts_with('.') {
+              suggestion = Utf8PathBuf::from(format!("./{suggestion}"));
+            }
+            Some(suggestion)
           })
           .collect::<Vec<_>>();
 

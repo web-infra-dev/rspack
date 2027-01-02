@@ -1,6 +1,5 @@
 use std::{
   borrow::Cow,
-  fmt::Write,
   sync::{Arc, LazyLock, UniqueArc},
 };
 
@@ -435,6 +434,9 @@ module.exports = "data:,";
               issuer_layer: data.issuer_layer.clone(),
             };
             let uses = func_use(context).await?;
+            if uses.is_empty() {
+              continue;
+            }
             for loader in &uses {
               module_options.record_dynamic_loader_reference(loader);
             }
@@ -729,7 +731,10 @@ fn stringify_resolved_loaders_and_resource(
     request.push_str("!=!");
   }
   for resolved in loaders {
-    write!(request, "{}!", resolved.loader.request()).expect("infallible write to String");
+    let loader = resolved.loader.request();
+    request.push_str(loader.specifier());
+    request.push_str(loader.query().unwrap_or_default());
+    request.push('!');
   }
   request.push_str(resource);
   Some(request)
