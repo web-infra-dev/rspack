@@ -266,11 +266,17 @@ export const Module: {
 
   constructor() {
     const properties = Module.#properties;
-    for (const key in properties) {
-      if (Object.hasOwn(properties, key)) {
-        Object.defineProperty(this, key, properties[key]);
-      }
-    }
+    Object.defineProperty(this, 'type', properties.type);
+    Object.defineProperty(this, 'context', properties.context);
+    Object.defineProperty(this, 'layer', properties.layer);
+    Object.defineProperty(this, 'useSourceMap', properties.useSourceMap);
+    Object.defineProperty(
+      this,
+      'useSimpleSourceMap',
+      properties.useSimpleSourceMap,
+    );
+    Object.defineProperty(this, 'factoryMeta', properties.factoryMeta);
+    Object.defineProperty(this, 'buildInfo', properties.buildInfo);
     this.buildMeta = {};
   }
 
