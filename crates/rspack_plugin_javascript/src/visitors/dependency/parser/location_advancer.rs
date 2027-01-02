@@ -16,6 +16,7 @@ impl DependencyLocationAdvancer {
 
   /// Advance a source position from one byte offset to another, counting newlines and UTF-16 columns.
   /// Uses SIMD-accelerated UTF-16 length calculation and newline counting.
+  #[inline(always)]
   fn advance_pos(
     source: &str,
     from_off: usize,
@@ -31,6 +32,21 @@ impl DependencyLocationAdvancer {
 
     let segment = &source[from_off..to_off];
     let bytes = segment.as_bytes();
+
+    // The slice has valid UTF-8 boundaries, so a single byte is ASCII.
+    if let [byte] = bytes {
+      return if *byte == b'\n' {
+        Some(SourcePosition {
+          line: from_pos.line.checked_add(1)?,
+          column: 1,
+        })
+      } else {
+        Some(SourcePosition {
+          line: from_pos.line,
+          column: from_pos.column.checked_add(1)?,
+        })
+      };
+    }
 
     if let Some(last_idx) = memchr::memrchr(b'\n', bytes) {
       let newline_count = 1 + memchr::memchr_iter(b'\n', &bytes[..last_idx]).count();
