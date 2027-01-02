@@ -83,9 +83,6 @@ impl SwcLoader {
           .merge(MergingOption::from(Some(transform)));
       }
 
-      swc_options.filename = resource_path.as_str().to_string();
-      swc_options.source_file_name = Some(resource_path.as_str().to_string());
-
       if swc_options.config.jsc.target.is_some() && swc_options.config.env.is_some() {
         loader_context.emit_diagnostic(
           Diagnostic::warn(
