@@ -481,8 +481,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
           while i < len {
             let export_info = current_exports_info
               .as_data_mut(self.exports_info_artifact)
-              .ensure_export_info(&used_exports[i])
-              .as_data_mut(self.exports_info_artifact);
+              .ensure_export_info(&used_exports[i]);
             if ns_access {
               export_info.set_ns_access(true);
             }

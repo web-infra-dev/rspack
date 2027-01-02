@@ -925,7 +925,6 @@ async fn optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<
           .get_exports_info_data_mut(&canonical_id);
 
         let info = exports_info.ensure_export_info(&name);
-        let info = info.as_data_mut(&mut compilation.exports_info_artifact);
         info.set_used(rspack_core::UsageState::Used, None);
       }
     }
