@@ -133,6 +133,7 @@ Before submitting:
 ## PR and benchmark Follow-up
 
 After the optimization is complete, ask the user whether they want to create a PR.
+Follow the [PR authorship rules](../../../AGENTS.md#pull-requests) when deciding who writes the PR description.
 
 If the user wants a PR:
 

@@ -22,6 +22,15 @@ Before testing changed code, build the artifacts those tests consume using the [
 ## Pull requests
 
 - Follow [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md).
+- Before writing a PR description, check whether the PR comes from
+  a fork or a branch in `web-infra-dev/rspack`.
+- For fork PRs targeting `web-infra-dev/rspack`, do not draft the
+  `Motivation` section. Ask the contributor to write it in their own
+  words. You may review or translate their draft, help write the rest
+  of the PR description, provide technical details, and share a link
+  to create the PR.
+- For PRs from branches in `web-infra-dev/rspack`, you may write
+  the description.
 - When updating docs, keep the English and Chinese versions in sync.
 
 ## References
