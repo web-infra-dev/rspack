@@ -1,0 +1,19 @@
+ERROR in ./index.ts (./loader.cts!./index.ts)
+  × Module Error (from <TEST_ROOT>/statsOutputCases/errors-space-mixed-error/loader.cts):Error with details
+detail one
+
+ERROR in ./index.ts (./loader.cts!./index.ts)
+  × Module Error (from <TEST_ROOT>/statsOutputCases/errors-space-mixed-error/loader.cts):Error without details
+
+Rspack x.x.x compiled with 2 errors in X s
+
+ERROR in ./index.ts (./loader.cts!./index.ts)
+  × Module Error (from <TEST_ROOT>/statsOutputCases/errors-space-mixed-error/loader.cts):Error with details
+detail one
+detail two
+detail three
+
+ERROR in ./index.ts (./loader.cts!./index.ts)
+  × Module Error (from <TEST_ROOT>/statsOutputCases/errors-space-mixed-error/loader.cts):Error without details
+
+Rspack x.x.x compiled with 2 errors in X s
