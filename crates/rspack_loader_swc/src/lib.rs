@@ -69,7 +69,7 @@ impl SwcLoader {
           "failed to parse builtin:swc-loader options",
         )?
       {
-        swc_options.config.jsc = resource_specific_jsc;
+        swc_options.config.jsc = resource_specific_jsc.clone();
       }
 
       if swc_options.config.jsc.transform.as_ref().is_some() {
