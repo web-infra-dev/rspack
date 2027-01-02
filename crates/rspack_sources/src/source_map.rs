@@ -213,6 +213,10 @@ impl SourceMap {
       shared_slice(sources.collect::<Vec<_>>().into_iter())
     };
   }
+  /// Transform source names in order without allocating an intermediate vector.
+  pub fn map_sources(&mut self, f: impl FnMut(&BytesStr) -> BytesStr) {
+    self.sources = shared_slice(self.sources().iter().map(f));
+  }
   /// Get a source name by index.
   pub fn get_source(&self, index: usize) -> Option<&str> {
     self.sources().get(index).map(BytesStr::as_str)
