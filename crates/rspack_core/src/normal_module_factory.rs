@@ -594,7 +594,6 @@ module.exports = "data:,";
       resource_resolve_data: UniqueArc::into_arc(resource_data),
       parser_and_generator: resolved_parser_and_generator,
       rule_options,
-      effect_indices,
       loaders,
       loader_metadata,
       extract_source_map: resolved_extract_source_map,
@@ -844,7 +843,6 @@ pub struct NormalModuleCreateData {
   pub loader_metadata: Option<LoaderMetadataList>,
   pub parser_and_generator: Box<dyn ParserAndGenerator>,
   pub rule_options: Arc<ModuleRuleOptions>,
-  pub effect_indices: ModuleRuleEffectIndices,
   pub side_effects: Option<bool>,
   pub extract_source_map: Option<bool>,
 }
