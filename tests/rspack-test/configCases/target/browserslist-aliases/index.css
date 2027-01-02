@@ -1,0 +1,5 @@
+.card {
+  & .title {
+    color: green;
+  }
+}
