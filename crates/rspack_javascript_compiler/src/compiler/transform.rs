@@ -18,9 +18,7 @@ pub use swc_core::base::config::Options as SwcOptions;
 use swc_core::{
   base::{
     BoolOr,
-    config::{
-      BuiltInput, Config, InputSourceMap, JsMinifyCommentOption, OutputCharset, SourceMapsConfig,
-    },
+    config::{BuiltInput, InputSourceMap, JsMinifyCommentOption, OutputCharset, SourceMapsConfig},
   },
   common::{
     FileName, GLOBALS, Mark, SourceFile, SourceMap,
@@ -355,6 +353,9 @@ impl<'a> JavaScriptTransformer<'a> {
   where
     P: Pass + 'a,
   {
+    if self.options.config.jsc.syntax.is_none() {
+      self.options.config.jsc.syntax = syntax_from_filename(&self.fm.name);
+    }
     let source_file_name = self.options.source_file_name.take();
     let mut built_input = self.parse_built_input(source_file_name, before_pass)?;
 
@@ -452,7 +453,6 @@ impl<'a> JavaScriptTransformer<'a> {
   {
     self.run(|| {
       try_with_handler(self.cm.clone(), Default::default(), |handler| {
-        let config = get_swc_config_from_file(&self.fm.name);
         self.options.build_as_input(
           &self.cm.clone(),
           &self.fm.name,
@@ -471,9 +471,9 @@ impl<'a> JavaScriptTransformer<'a> {
           self.options.output_path.as_deref(),
           self.options.source_root.clone(),
           source_file_name,
-          config.source_map_ignore_list.clone(),
+          None,
           handler,
-          Some(config),
+          None,
           Some(&self.comments),
           before_pass,
         )
@@ -627,40 +627,26 @@ impl<'a> JavaScriptTransformer<'a> {
   }
 }
 
-fn get_swc_config_from_file(filename: &FileName) -> Config {
-  let filename_path = match filename {
-    FileName::Real(p) => Some(p.as_path()),
-    _ => return Config::default(),
+fn syntax_from_filename(filename: &FileName) -> Option<Syntax> {
+  let FileName::Real(path) = filename else {
+    return None;
   };
-
-  let filename_ext = match filename_path {
-    Some(p) => p.extension().and_then(|ext| ext.to_str()),
-    None => return Config::default(),
+  let ext = path.extension()?.to_str()?;
+  let syntax = match ext {
+    "tsx" => TsSyntax {
+      tsx: true,
+      ..Default::default()
+    },
+    "cts" | "mts" => TsSyntax {
+      tsx: false,
+      disallow_ambiguous_jsx_like: true,
+      ..Default::default()
+    },
+    "ts" => TsSyntax {
+      tsx: false,
+      ..Default::default()
+    },
+    _ => return None,
   };
-
-  let mut config = Config::default();
-  match filename_ext {
-    Some("tsx") => {
-      config.jsc.syntax = Some(Syntax::Typescript(TsSyntax {
-        tsx: true,
-        ..Default::default()
-      }))
-    }
-    Some("cts" | "mts") => {
-      config.jsc.syntax = Some(Syntax::Typescript(TsSyntax {
-        tsx: false,
-        disallow_ambiguous_jsx_like: true,
-        ..Default::default()
-      }))
-    }
-    Some("ts") => {
-      config.jsc.syntax = Some(Syntax::Typescript(TsSyntax {
-        tsx: false,
-        ..Default::default()
-      }))
-    }
-    _ => {}
-  }
-
-  config
+  Some(Syntax::Typescript(syntax))
 }
