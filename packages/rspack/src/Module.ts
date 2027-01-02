@@ -265,7 +265,12 @@ export const Module: {
   declare buildMeta: Record<string, any>;
 
   constructor() {
-    Object.defineProperties(this, Module.#properties);
+    const properties = Module.#properties;
+    for (const key in properties) {
+      if (Object.hasOwn(properties, key)) {
+        Object.defineProperty(this, key, properties[key]);
+      }
+    }
     this.buildMeta = {};
   }
 
