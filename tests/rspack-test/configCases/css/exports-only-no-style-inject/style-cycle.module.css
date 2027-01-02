@@ -1,0 +1,11 @@
+:import("./style-cycle.module.css") {
+  loop: cyclic;
+}
+
+:export {
+  cyclic: loop;
+}
+
+.neverInjected {
+  color: magenta;
+}

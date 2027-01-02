@@ -251,7 +251,9 @@ impl ParserAndGenerator for CssParserAndGenerator {
         parse_context.module_type,
         resource_data.path().map(|path| path.as_str()),
       ));
-      build_meta.set_need_id_in_concatenation(export_type == Some(CssExportType::Style));
+      build_meta.set_need_id_in_concatenation(
+        !self.exports_only && export_type == Some(CssExportType::Style),
+      );
       build_meta.exports_type = if named_exports {
         BuildMetaExportsType::Namespace
       } else {

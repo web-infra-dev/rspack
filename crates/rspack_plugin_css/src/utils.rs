@@ -70,6 +70,14 @@ pub(crate) fn css_module_export_type(module: &dyn Module) -> Option<CssExportTyp
   }
 }
 
+pub(crate) fn is_css_runtime_only_export(module: &dyn Module, import_name: &str) -> bool {
+  import_name == "default"
+    && matches!(
+      css_module_export_type(module),
+      Some(CssExportType::Text | CssExportType::CssStyleSheet)
+    )
+}
+
 pub(crate) fn css_render_conditions_from_module(
   module: &dyn Module,
 ) -> Vec<CssModuleRenderCondition> {

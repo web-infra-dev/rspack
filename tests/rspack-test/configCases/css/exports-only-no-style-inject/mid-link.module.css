@@ -1,0 +1,11 @@
+:import("./style-cycle.module.css") {
+  cyclicFromStyle: cyclic;
+}
+
+:export {
+  cyclic: cyclicFromStyle;
+}
+
+.mid {
+  composes: base from './style.module.css';
+}
