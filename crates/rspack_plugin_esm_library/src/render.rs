@@ -245,12 +245,26 @@ impl EsmLibraryPlugin {
         let module = module_graph
           .module_by_identifier(m)
           .expect("should have module");
-        let preserved_asset_import = compilation
+        let code = compilation
           .code_generation_results
-          .get(m, Some(chunk.runtime()))
+          .get(m, Some(chunk.runtime()));
+        let preserved_asset_import = code
           .data()
           .get::<CodeGenerationDataPreservedAssetImport>()
           .cloned();
+        let mut linked = None;
+        if let Some(calls) = chunk_link.factory_calls.get(m)
+          && let Some(source) = code.get(&SourceType::JavaScript)
+        {
+          for (key, spans) in calls {
+            if let Some(getter) = chunk_link.namespace_getters.get(key) {
+              let output = linked.get_or_insert_with(|| ReplaceSource::new(source.clone()));
+              for span in spans {
+                output.replace_compact(span.start, span.end, getter.as_str().into());
+              }
+            }
+          }
+        }
 
         let hooks = hooks.read().await;
         let Some((module_source, init_fragments)) = render_module(
@@ -264,6 +278,7 @@ impl EsmLibraryPlugin {
           &hooks,
           module_runtime_template,
           Some(&module_runtime_scope),
+          linked.map(|source| source.boxed()),
         )
         .await?
         else {

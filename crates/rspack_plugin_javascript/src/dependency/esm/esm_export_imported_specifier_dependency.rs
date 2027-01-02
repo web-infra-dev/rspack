@@ -932,15 +932,12 @@ impl ESMExportImportedSpecifierDependency {
     let is_circular_module = compilation
       .circular_modules
       .is_circular_module(&module.identifier());
-    let value = format!(
-      r"/* reexport fake namespace object from non-ESM */ {name}_namespace_cache || ({name}_namespace_cache = {}({name}{}))",
-      runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
-      if fake_type == 0 {
-        String::new()
-      } else {
-        format!(", {fake_type}")
-      }
-    );
+    let target = compilation
+      .get_module_graph()
+      .module_identifier_by_dependency_id(&self.id)
+      .expect("namespace has a target");
+    let ns = runtime_template.namespace_import(compilation, ctxt.data, *target, name, fake_type);
+    let value = format!(r"/* reexport fake namespace object from non-ESM */ {ns}");
     let export_map = vec![(key, ESMExportBinding::Getter(value.into()))];
     let cache_var = format!("var {name}_namespace_cache;\n");
 

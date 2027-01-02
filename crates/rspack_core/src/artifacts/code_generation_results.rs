@@ -22,6 +22,22 @@ use crate::{
 };
 
 #[cacheable]
+#[derive(Debug, Default)]
+pub struct CodeGenerationDataNamespaceImports {
+  #[cacheable(with=AsMap<AsPreset>)]
+  pub by_binding: rspack_intern::IndexAtomMap<(ModuleIdentifier, u8, String, std::ops::Range<u32>)>,
+}
+
+#[cacheable_dyn]
+impl CodeGenerationDataItem for CodeGenerationDataNamespaceImports {
+  fn update_hash(&self, _names: &RuntimeNames, hasher: &mut RspackHasher) {
+    for request in self.by_binding.values() {
+      std::hash::Hash::hash(request, hasher);
+    }
+  }
+}
+
+#[cacheable]
 #[derive(Debug)]
 pub struct CodeGenerationDataUrl {
   inner: String,

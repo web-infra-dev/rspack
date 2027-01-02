@@ -304,6 +304,7 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
+  compilation.runtime_template.link_namespace_imports = true;
   compilation.set_dependency_template(
     ExternalBindingBailout::template_type(),
     Arc::new(ExternalBindingBailout),

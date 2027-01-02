@@ -735,6 +735,7 @@ impl ESMImportSpecifierDependencyTemplate {
       runtime_template.export_from_import(
         compilation,
         init_fragments,
+        code_generatable_context.data,
         *module,
         *runtime,
         true,

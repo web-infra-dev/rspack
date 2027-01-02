@@ -35,6 +35,7 @@ use crate::{
 };
 
 pub struct RuntimeTemplate {
+  pub link_namespace_imports: bool,
   compiler_options: Arc<CompilerOptions>,
   render_mode: RuntimeTemplateRenderMode,
   dojang: Arc<Dojang>,
@@ -347,6 +348,7 @@ impl RuntimeTemplate {
       compiler_options,
       render_mode,
       dojang: Arc::new(dojang),
+      link_namespace_imports: false,
     }
   }
 
@@ -1440,11 +1442,38 @@ impl ModuleCodeTemplate {
     (import_content, matches!(exports_type, ExportsType::Dynamic))
   }
 
+  pub fn namespace_import(
+    &mut self,
+    compilation: &Compilation,
+    data: &mut crate::CodeGenerationData,
+    target: Identifier,
+    value: &str,
+    mode: u8,
+  ) -> String {
+    let create = self.render_runtime_globals_str(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+    let args = if mode == 0 { "" } else { ", 2" };
+    let binding = format!("{value}_namespace_cache");
+    let init = format!("{binding} = {create}({value}{args})");
+    let expression = format!("{binding} || ({init})");
+    if compilation.runtime_template.link_namespace_imports {
+      use crate::CodeGenerationDataNamespaceImports as Imports;
+      if !data.contains::<Imports>() {
+        data.insert(Imports::default());
+      }
+      let bindings = &mut data.get_mut::<Imports>().expect("just inserted").by_binding;
+      let start = (binding.len() + " = ".len()) as u32;
+      let callee = start..start + create.len() as u32;
+      bindings.insert(binding.into(), (target, mode, init, callee));
+    }
+    expression
+  }
+
   #[allow(clippy::too_many_arguments)]
   pub fn export_from_import(
     &mut self,
     compilation: &Compilation,
     init_fragments: &mut Vec<Box<dyn InitFragment>>,
+    data: &mut crate::CodeGenerationData,
     origin_module: &dyn Module,
     runtime: Option<&RuntimeSpec>,
     default_interop: bool,
@@ -1562,15 +1591,11 @@ impl ModuleCodeTemplate {
         } else {
           "Object"
         };
-        return format!(
-          "/*#__PURE__*/ {prefix}({import_var}_namespace_cache || ({import_var}_namespace_cache = {}({import_var}{})))",
-          self.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
-          if matches!(exports_type, ExportsType::DefaultOnly) {
-            ""
-          } else {
-            ", 2"
-          }
-        );
+        let default_only = matches!(exports_type, ExportsType::DefaultOnly);
+        let mode = if default_only { 0 } else { 2 };
+        let target = target_module.identifier();
+        let ns = self.namespace_import(compilation, data, target, import_var, mode);
+        return format!("/*#__PURE__*/ {prefix}({ns})");
       }
     }
 
