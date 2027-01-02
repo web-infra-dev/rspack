@@ -83,6 +83,13 @@ impl CacheFacade {
   }
 
   fn key(&self, identifier: &str) -> CacheKey {
+    let mut key = arrayvec::ArrayString::<512>::new();
+    if self.name.len() + 1 + identifier.len() <= key.capacity() {
+      key.push_str(&self.name);
+      key.push('|');
+      key.push_str(identifier);
+      return CacheKey::new(&key);
+    }
     CacheKey::from(concat_string!(self.name, "|", identifier))
   }
 
