@@ -12,6 +12,12 @@ test('@rspack/browser should bundle react app successfully', async ({
   );
 
   // Track network requests
+  const workerRequests: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().includes('wasi-worker-browser')) {
+      workerRequests.push(req.url());
+    }
+  });
   const failedRequests: string[] = [];
   page.on('requestfailed', (req) => {
     failedRequests.push(`${req.url()} - ${req.failure()?.errorText}`);
@@ -33,4 +39,5 @@ test('@rspack/browser should bundle react app successfully', async ({
     );
   }
   await expect(output).toContainText('rspack');
+  expect(workerRequests).toHaveLength(1);
 });
