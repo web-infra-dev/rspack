@@ -360,7 +360,7 @@ impl Module for NormalModule {
     }
 
     let build_info = build_result.build_info();
-    if !build_info.cacheable {
+    if !build_info.cacheable || build_info.hot != context.hot {
       return Ok(true);
     }
 
@@ -478,6 +478,7 @@ impl Module for NormalModule {
 
     let build_info = build_result.build_info_mut();
     build_info.cacheable = loader_result.cacheable;
+    build_info.hot = build_context.hot;
     build_info.dependencies = loader_result.dependencies.into();
 
     if let Some(err) = err {
