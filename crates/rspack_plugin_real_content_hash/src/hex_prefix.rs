@@ -1,13 +1,10 @@
 use std::simd::{Simd, cmp::SimdPartialOrd};
 
-/// Every match needs at least eight consecutive lowercase hex bytes.
-/// Stop at the first candidate and let Aho-Corasick handle the rest.
+/// Return a conservative search start for a run of eight lowercase hex digits.
+// Keep the SIMD loop separate from the region search.
+#[inline(never)]
 pub(super) fn skip(bytes: &[u8]) -> usize {
-  // Short inputs leave little room to amortize the extra check.
-  if bytes.len() < 256 {
-    return 0;
-  }
-  let (blocks, _) = bytes.as_chunks::<16>();
+  let (blocks, tail) = bytes.as_chunks::<16>();
   let mut mask = 0u32;
   for (i, block) in blocks.iter().enumerate() {
     let lanes = Simd::from_array(*block);
@@ -20,6 +17,9 @@ pub(super) fn skip(bytes: &[u8]) -> usize {
     if fours & (fours >> 4) != 0 {
       return i.saturating_sub(1) * 16;
     }
+  }
+  if tail.is_empty() {
+    return bytes.len();
   }
   // A match may straddle the last full block and the partial tail.
   blocks.len().saturating_sub(1) * 16
