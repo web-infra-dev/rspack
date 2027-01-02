@@ -120,7 +120,7 @@ define_hook!(CompilationOptimizeDependencies: SeriesBail(compilation: &Compilati
  diagnostics: &mut Vec<Diagnostic>) -> bool);
 define_hook!(CompilationOptimizeModules: SeriesBail(compilation: &Compilation, circular_modules: &mut CircularModulesInfo, diagnostics: &mut Vec<Diagnostic>) -> bool, intercept = true);
 define_hook!(CompilationAfterOptimizeModules: Series(compilation: &Compilation), intercept = true);
-define_hook!(CompilationOptimizeChunks: SeriesBail(compilation: &mut Compilation) -> bool);
+define_hook!(CompilationOptimizeChunks: SeriesBail(compilation: &mut Compilation) -> bool, intercept = true);
 define_hook!(CompilationOptimizeTree: Series(compilation: &Compilation), intercept = true);
 define_hook!(CompilationOptimizeChunkModules: SeriesBail(compilation: &mut Compilation) -> bool, intercept = true);
 define_hook!(CompilationAfterOptimizeChunkModules: Series(compilation: &mut Compilation));
